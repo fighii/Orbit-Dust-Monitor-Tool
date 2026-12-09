@@ -171,6 +171,9 @@ class OrbitDustNativeApp(tk.Tk):
         self._drag_target: str | None = None
         self._denah_transform: tuple[float, float, float, float, float] = (10.0, 10.0, 10.0, 20.0, 20.0)
         self._suspend_denah_trace = False
+        self._denah_win: tk.Toplevel | None = None
+        self.denah_canvas: tk.Canvas | None = None
+        self._lbl_denah_coords: ttk.Label | None = None
 
         self._setup_fonts()
         self._build_layout()
@@ -299,7 +302,10 @@ class OrbitDustNativeApp(tk.Tk):
         self.lbl_app_title.configure(bg=p["header_bg"], fg=p["ink"])
         self.lbl_top_summary.configure(bg=p["header_bg"], fg=p["muted"])
         self.lbl_mon_val.configure(bg=self._bg, fg=p["ink"])
-        self.denah_canvas.configure(bg=p["surface"], highlightbackground=p["border"])
+        if self._denah_win is not None and self._denah_win.winfo_exists():
+            self._denah_win.configure(bg=self._bg)
+        if self.denah_canvas is not None and self.denah_canvas.winfo_exists():
+            self.denah_canvas.configure(bg=p["surface"], highlightbackground=p["border"])
         for frame in self._tab_frames:
             frame.configure(bg=p["surface"])
         for lbl in self.tab_labels.values():
@@ -639,38 +645,22 @@ class OrbitDustNativeApp(tk.Tk):
             ttk.Checkbutton(tbl, variable=inc).grid(row=idx, column=3, pady=1)
 
         trow = ttk.Frame(geo_box)
-        trow.grid(row=2, column=0, sticky="ew", pady=(3, 0))
-        trow.columnconfigure(2, weight=1)
+        trow.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        trow.columnconfigure(1, weight=1)
         self.var_snap_grid = tk.BooleanVar(value=True)
-        ttk.Checkbutton(trow, text="Snap 0.5 m", variable=self.var_snap_grid).grid(row=0, column=0, sticky="w", padx=(0, 6))
-        self.btn_auto_place = ttk.Button(trow, text="Tata Default", command=self._on_default_positions)
-        self.btn_auto_place.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        self.btn_open_grid = ttk.Button(trow, text="Atur Posisi di Grid...", command=self._open_denah_window)
+        self.btn_open_grid.grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.btn_plot_adv = ttk.Button(trow, text="Opsi lanjutan", command=self._toggle_plot_advanced)
-        self.btn_plot_adv.grid(row=0, column=3, sticky="e", padx=(0, 4))
+        self.btn_plot_adv.grid(row=0, column=2, sticky="e", padx=(0, 4))
         self.btn_save_geo = ttk.Button(trow, text="Simpan Excel", command=self._on_save_geometry)
-        self.btn_save_geo.grid(row=0, column=4, sticky="e")
-
-        # Interactive drag-on-grid canvas (always visible for effortless positioning)
-        self.denah_canvas = tk.Canvas(
-            geo_box,
-            height=180,
-            bg=self._pal["surface"],
-            highlightbackground=self._pal["border"],
-            highlightthickness=1,
-            cursor="crosshair",
-        )
-        self.denah_canvas.grid(row=3, column=0, sticky="ew", pady=(6, 2))
-        self.denah_canvas.bind("<Configure>", lambda _e: self.draw_denah())
-        self.denah_canvas.bind("<ButtonPress-1>", self._on_denah_press)
-        self.denah_canvas.bind("<B1-Motion>", self._on_denah_drag)
-        self.denah_canvas.bind("<ButtonRelease-1>", self._on_denah_release)
+        self.btn_save_geo.grid(row=0, column=3, sticky="e")
 
         self.lbl_step2_info = ttk.Label(
             geo_box,
-            text="Seret titik U1-U4 & Sumber di grid untuk mengatur posisi.",
+            text="Isi koordinat manual atau klik 'Atur Posisi di Grid...' untuk geser langsung.",
             style="Muted.TLabel",
         )
-        self.lbl_step2_info.grid(row=4, column=0, sticky="w", pady=(1, 0))
+        self.lbl_step2_info.grid(row=3, column=0, sticky="w", pady=(3, 0))
 
         self.plot_adv_frame = ttk.Frame(geo_box)
         self.plot_adv_frame.columnconfigure(0, weight=1)
@@ -834,11 +824,82 @@ class OrbitDustNativeApp(tk.Tk):
     def _toggle_plot_advanced(self) -> None:
         self._plot_adv_open = not self._plot_adv_open
         if self._plot_adv_open:
-            self.plot_adv_frame.grid(row=5, column=0, sticky="ew")
+            self.plot_adv_frame.grid(row=4, column=0, sticky="ew")
             self.btn_plot_adv.configure(text="Sembunyikan opsi")
         else:
             self.plot_adv_frame.grid_forget()
             self.btn_plot_adv.configure(text="Opsi lanjutan")
+
+    def _open_denah_window(self) -> None:
+        """Open a spacious floating window with an interactive drag-on-grid canvas."""
+        if self._denah_win is not None and self._denah_win.winfo_exists():
+            self._denah_win.lift()
+            self._denah_win.focus_force()
+            self.draw_denah()
+            return
+
+        win = tk.Toplevel(self)
+        win.title("Atur Posisi Sensor & Sumber Debu (Grid Interaktif)")
+        win.geometry("760x620")
+        win.minsize(560, 460)
+        win.configure(bg=self._bg)
+        win.transient(self)
+        self._denah_win = win
+
+        def _close_win(_event=None) -> None:
+            self._drag_target = None
+            self.denah_canvas = None
+            self._lbl_denah_coords = None
+            self._denah_win = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _close_win)
+        win.bind("<Escape>", _close_win)
+
+        wrap = ttk.Frame(win, padding=10)
+        wrap.pack(fill="both", expand=True)
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(1, weight=1)
+
+        # Top toolbar inside floating window
+        top = ttk.Frame(wrap)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(top, text="Area X (m):").pack(side="left")
+        ttk.Entry(top, textvariable=self.geo_vars["Area_X_m"], width=7).pack(side="left", padx=(4, 10))
+        ttk.Label(top, text="Area Y (m):").pack(side="left")
+        ttk.Entry(top, textvariable=self.geo_vars["Area_Y_m"], width=7).pack(side="left", padx=(4, 12))
+        ttk.Checkbutton(top, text="Snap 0.5 m", variable=self.var_snap_grid).pack(side="left", padx=(0, 10))
+        ttk.Button(top, text="Tata Default", command=self._on_default_positions).pack(side="left")
+
+        # Large resizable grid canvas
+        canvas = tk.Canvas(
+            wrap,
+            bg=self._pal["surface"],
+            highlightbackground=self._pal["border"],
+            highlightthickness=1,
+            cursor="crosshair",
+        )
+        canvas.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        canvas.bind("<Configure>", lambda _e: self.draw_denah())
+        canvas.bind("<ButtonPress-1>", self._on_denah_press)
+        canvas.bind("<B1-Motion>", self._on_denah_drag)
+        canvas.bind("<ButtonRelease-1>", self._on_denah_release)
+        self.denah_canvas = canvas
+
+        # Bottom status & actions
+        bot = ttk.Frame(wrap)
+        bot.grid(row=2, column=0, sticky="ew")
+        bot.columnconfigure(0, weight=1)
+        self._lbl_denah_coords = ttk.Label(
+            bot,
+            text="Seret titik U1-U4 atau Sumber (X merah) langsung di grid. Koordinat tersinkron otomatis.",
+            style="Muted.TLabel",
+        )
+        self._lbl_denah_coords.grid(row=0, column=0, sticky="w")
+        ttk.Button(bot, text="Simpan ke Excel", command=self._on_save_geometry).grid(row=0, column=1, padx=(8, 6))
+        ttk.Button(bot, text="Selesai", style="Primary.TButton", command=_close_win).grid(row=0, column=2)
+
+        win.after(20, self.draw_denah)
 
     def _open_log_dialog(self) -> None:
         dlg = tk.Toplevel(self)
@@ -1554,7 +1615,8 @@ class OrbitDustNativeApp(tk.Tk):
         dist, target = min(candidates, key=lambda pair: pair[0])
         if dist <= 18.0:
             self._drag_target = target
-            self.denah_canvas.configure(cursor="fleur")
+            if self.denah_canvas is not None and self.denah_canvas.winfo_exists():
+                self.denah_canvas.configure(cursor="fleur")
 
     def _on_denah_drag(self, event: tk.Event) -> None:
         if not self._drag_target or self._busy:
@@ -1573,22 +1635,28 @@ class OrbitDustNativeApp(tk.Tk):
                 label = self._drag_target
         finally:
             self._suspend_denah_trace = False
-        self.lbl_step2_info.configure(text=f"Menggeser {label}: ({wx:g}, {wy:g}) m", style="Muted.TLabel")
+        msg = f"Menggeser {label}: ({wx:g}, {wy:g}) m"
+        self.lbl_step2_info.configure(text=msg, style="Muted.TLabel")
+        if self._lbl_denah_coords is not None and self._lbl_denah_coords.winfo_exists():
+            self._lbl_denah_coords.configure(text=msg)
         self.draw_denah()
 
     def _on_denah_release(self, _event: tk.Event) -> None:
         if self._drag_target:
             self._drag_target = None
-            self.denah_canvas.configure(cursor="crosshair")
+            if self.denah_canvas is not None and self.denah_canvas.winfo_exists():
+                self.denah_canvas.configure(cursor="crosshair")
             self.draw_denah()
 
     def draw_denah(self) -> None:
         if self._suspend_denah_trace:
             return
+        if self.denah_canvas is None or not self.denah_canvas.winfo_exists():
+            return
         c = self.denah_canvas
         c.delete("all")
-        w = max(c.winfo_width(), 410)
-        h = max(c.winfo_height(), 176)
+        w = max(c.winfo_width(), 640)
+        h = max(c.winfo_height(), 460)
 
         try:
             ax = float(self.geo_vars["Area_X_m"].get() or 10)
