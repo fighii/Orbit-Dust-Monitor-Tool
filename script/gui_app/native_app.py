@@ -193,9 +193,99 @@ class OrbitDustNativeApp(tk.Tk):
         self._setup_fonts()
         self._build_layout()
         self._apply_theme(self._theme_mode)
-        self._maximize_window()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if not self._show_splash_if_banner():
+            self._maximize_window()
         self.after(60, self.refresh_all)
+
+    def _show_splash_if_banner(self, duration_ms: int = 1600) -> bool:
+        """Display banner.png or banner.txt as a centered splash screen before the main window."""
+        png_path = runner.ROOT_DIR / "banner.png"
+        txt_path = runner.ROOT_DIR / "banner.txt"
+        banner_img: tk.PhotoImage | None = None
+        banner_txt = ""
+
+        if png_path.is_file():
+            try:
+                banner_img = tk.PhotoImage(file=str(png_path))
+            except tk.TclError:
+                banner_img = None
+        if banner_img is None and txt_path.is_file():
+            try:
+                banner_txt = txt_path.read_text(encoding="utf-8").strip("\n")
+            except OSError:
+                banner_txt = ""
+
+        if banner_img is None and not banner_txt.strip():
+            return False
+
+        self.withdraw()
+        p = self._pal
+        splash = tk.Toplevel(self)
+        splash.overrideredirect(True)
+        splash.configure(bg=p["header_bg"])
+        splash.attributes("-topmost", True)
+
+        frame = tk.Frame(
+            splash,
+            bg=p["header_bg"],
+            highlightbackground=p["accent"],
+            highlightthickness=2,
+            padx=20,
+            pady=16,
+        )
+        frame.pack(fill="both", expand=True)
+
+        if banner_img is not None:
+            splash._banner_ref = banner_img  # type: ignore[attr-defined]
+            tk.Label(frame, image=banner_img, bg=p["header_bg"]).pack(pady=(0, 10))
+        else:
+            tk.Label(
+                frame,
+                text=banner_txt,
+                bg=p["header_bg"],
+                fg=p["ink"],
+                font=self._fonts["mono"],
+                justify="left",
+            ).pack(pady=(0, 10))
+
+        bar = ttk.Progressbar(frame, mode="indeterminate", length=360)
+        bar.pack(fill="x", pady=(0, 6))
+        bar.start(12)
+        tk.Label(
+            frame,
+            text="Memuat Orbit Dust Monitor Tool...",
+            bg=p["header_bg"],
+            fg=p["muted"],
+            font=self._fonts["small"],
+        ).pack()
+
+        splash.update_idletasks()
+        sw, sh = splash.winfo_screenwidth(), splash.winfo_screenheight()
+        ww, wh = splash.winfo_reqwidth(), splash.winfo_reqheight()
+        x = max(0, (sw - ww) // 2)
+        y = max(0, (sh - wh) // 2)
+        splash.geometry(f"{ww}x{wh}+{x}+{y}")
+
+        closed = {"done": False}
+
+        def finish(_event=None) -> None:
+            if closed["done"]:
+                return
+            closed["done"] = True
+            try:
+                bar.stop()
+                splash.destroy()
+            except tk.TclError:
+                pass
+            if self.winfo_exists():
+                self.deiconify()
+                self._maximize_window()
+
+        splash.bind("<Button-1>", finish)
+        splash.bind("<Key>", finish)
+        splash.after(duration_ms, finish)
+        return True
 
     def _maximize_window(self) -> None:
         """Open window maximized across Windows, macOS, and Linux."""
