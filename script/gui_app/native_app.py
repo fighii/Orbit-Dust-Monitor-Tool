@@ -168,6 +168,9 @@ class OrbitDustNativeApp(tk.Tk):
         self._plot_segments: list[tuple[str, str]] = []  # (suffix, label)
         self._last_log_text = "Belum ada aktivitas pada sesi ini."
         self._tab_frames: list[tk.Frame] = []
+        self._drag_target: str | None = None
+        self._denah_transform: tuple[float, float, float, float, float] = (10.0, 10.0, 10.0, 20.0, 20.0)
+        self._suspend_denah_trace = False
 
         self._setup_fonts()
         self._build_layout()
@@ -637,28 +640,43 @@ class OrbitDustNativeApp(tk.Tk):
 
         trow = ttk.Frame(geo_box)
         trow.grid(row=2, column=0, sticky="ew", pady=(3, 0))
-        trow.columnconfigure(1, weight=1)
-        self.btn_plot_adv = ttk.Button(trow, text="Denah & opsi lanjutan", command=self._toggle_plot_advanced)
-        self.btn_plot_adv.grid(row=0, column=0, sticky="w")
+        trow.columnconfigure(2, weight=1)
+        self.var_snap_grid = tk.BooleanVar(value=True)
+        ttk.Checkbutton(trow, text="Snap 0.5 m", variable=self.var_snap_grid).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.btn_auto_place = ttk.Button(trow, text="Tata Default", command=self._on_default_positions)
+        self.btn_auto_place.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        self.btn_plot_adv = ttk.Button(trow, text="Opsi lanjutan", command=self._toggle_plot_advanced)
+        self.btn_plot_adv.grid(row=0, column=3, sticky="e", padx=(0, 4))
         self.btn_save_geo = ttk.Button(trow, text="Simpan Excel", command=self._on_save_geometry)
-        self.btn_save_geo.grid(row=0, column=2, sticky="e")
+        self.btn_save_geo.grid(row=0, column=4, sticky="e")
 
-        self.lbl_step2_info = ttk.Label(geo_box, text="", style="Muted.TLabel")
-        self.lbl_step2_info.grid(row=3, column=0, sticky="w", pady=(2, 0))
-
-        self.plot_adv_frame = ttk.Frame(geo_box)
-        self.plot_adv_frame.columnconfigure(0, weight=1)
+        # Interactive drag-on-grid canvas (always visible for effortless positioning)
         self.denah_canvas = tk.Canvas(
-            self.plot_adv_frame,
-            height=115,
+            geo_box,
+            height=180,
             bg=self._pal["surface"],
             highlightbackground=self._pal["border"],
             highlightthickness=1,
+            cursor="crosshair",
         )
-        self.denah_canvas.grid(row=0, column=0, sticky="ew", pady=(5, 5))
+        self.denah_canvas.grid(row=3, column=0, sticky="ew", pady=(6, 2))
+        self.denah_canvas.bind("<Configure>", lambda _e: self.draw_denah())
+        self.denah_canvas.bind("<ButtonPress-1>", self._on_denah_press)
+        self.denah_canvas.bind("<B1-Motion>", self._on_denah_drag)
+        self.denah_canvas.bind("<ButtonRelease-1>", self._on_denah_release)
+
+        self.lbl_step2_info = ttk.Label(
+            geo_box,
+            text="Seret titik U1-U4 & Sumber di grid untuk mengatur posisi.",
+            style="Muted.TLabel",
+        )
+        self.lbl_step2_info.grid(row=4, column=0, sticky="w", pady=(1, 0))
+
+        self.plot_adv_frame = ttk.Frame(geo_box)
+        self.plot_adv_frame.columnconfigure(0, weight=1)
 
         adv_in = ttk.Frame(self.plot_adv_frame)
-        adv_in.grid(row=1, column=0, sticky="ew")
+        adv_in.grid(row=0, column=0, sticky="ew", pady=(5, 0))
         adv_in.columnconfigure((0, 1, 2), weight=1)
         self.var_grid_cells = tk.StringVar(value="60")
         self.var_core_radius = tk.StringVar(value="1.0")
@@ -816,12 +834,11 @@ class OrbitDustNativeApp(tk.Tk):
     def _toggle_plot_advanced(self) -> None:
         self._plot_adv_open = not self._plot_adv_open
         if self._plot_adv_open:
-            self.plot_adv_frame.grid(row=4, column=0, sticky="ew")
-            self.btn_plot_adv.configure(text="Sembunyikan denah & opsi")
-            self.after(20, self.draw_denah)
+            self.plot_adv_frame.grid(row=5, column=0, sticky="ew")
+            self.btn_plot_adv.configure(text="Sembunyikan opsi")
         else:
             self.plot_adv_frame.grid_forget()
-            self.btn_plot_adv.configure(text="Denah & opsi lanjutan")
+            self.btn_plot_adv.configure(text="Opsi lanjutan")
 
     def _open_log_dialog(self) -> None:
         dlg = tk.Toplevel(self)
@@ -1462,13 +1479,116 @@ class OrbitDustNativeApp(tk.Tk):
         }
         return {"area": area, "sensors": sensors}
 
+    def _on_default_positions(self) -> None:
+        """Populate sensible default area & 4-corner sensor coordinates for quick dragging."""
+        try:
+            ax = float(self.geo_vars["Area_X_m"].get() or 10)
+            ay = float(self.geo_vars["Area_Y_m"].get() or 10)
+            if not (math.isfinite(ax) and math.isfinite(ay)) or ax <= 0 or ay <= 0:
+                ax, ay = 10.0, 10.0
+        except ValueError:
+            ax, ay = 10.0, 10.0
+
+        self._suspend_denah_trace = True
+        try:
+            self.geo_vars["Area_X_m"].set(f"{ax:g}")
+            self.geo_vars["Area_Y_m"].set(f"{ay:g}")
+            self.geo_vars["Dust_Source_X_m"].set(f"{round(ax * 0.5, 1):g}")
+            self.geo_vars["Dust_Source_Y_m"].set(f"{round(ay * 0.5, 1):g}")
+            defaults = {
+                "Unit 01": (round(ax * 0.2, 1), round(ay * 0.2, 1)),
+                "Unit 02": (round(ax * 0.8, 1), round(ay * 0.2, 1)),
+                "Unit 03": (round(ax * 0.2, 1), round(ay * 0.8, 1)),
+                "Unit 04": (round(ax * 0.8, 1), round(ay * 0.8, 1)),
+            }
+            for uid, (ux, uy) in defaults.items():
+                vx, vy = self.unit_vars[uid]
+                vx.set(f"{ux:g}")
+                vy.set(f"{uy:g}")
+        finally:
+            self._suspend_denah_trace = False
+        self.lbl_step2_info.configure(text="Posisi default diterapkan. Seret titik di grid untuk menyesuaikan.", style="Ok.TLabel")
+        self.draw_denah()
+
+    def _px_to_world(self, px: float, py: float) -> tuple[float, float]:
+        ax, ay, scale, ox, oy = self._denah_transform
+        wx = (px - ox) / max(scale, 1e-6)
+        wy = ay - (py - oy) / max(scale, 1e-6)
+        wx = max(0.0, min(ax, wx))
+        wy = max(0.0, min(ay, wy))
+        step = 0.5 if self.var_snap_grid.get() else 0.1
+        wx = round(round(wx / step) * step, 2)
+        wy = round(round(wy / step) * step, 2)
+        return wx, wy
+
+    def _on_denah_press(self, event: tk.Event) -> None:
+        if self._busy:
+            return
+        ax, ay, scale, ox, oy = self._denah_transform
+
+        def to_px(x: float, y: float) -> tuple[float, float]:
+            return ox + x * scale, oy + (ay - y) * scale
+
+        candidates: list[tuple[float, str]] = []
+        try:
+            sx = float(self.geo_vars["Dust_Source_X_m"].get())
+            sy = float(self.geo_vars["Dust_Source_Y_m"].get())
+            if math.isfinite(sx) and math.isfinite(sy):
+                px, py = to_px(sx, sy)
+                candidates.append((math.hypot(event.x - px, event.y - py), "SOURCE"))
+        except ValueError:
+            pass
+
+        for uid, (vx, vy) in self.unit_vars.items():
+            try:
+                ux = float(vx.get())
+                uy = float(vy.get())
+            except ValueError:
+                continue
+            if math.isfinite(ux) and math.isfinite(uy):
+                px, py = to_px(ux, uy)
+                candidates.append((math.hypot(event.x - px, event.y - py), uid))
+
+        if not candidates:
+            return
+        dist, target = min(candidates, key=lambda pair: pair[0])
+        if dist <= 18.0:
+            self._drag_target = target
+            self.denah_canvas.configure(cursor="fleur")
+
+    def _on_denah_drag(self, event: tk.Event) -> None:
+        if not self._drag_target or self._busy:
+            return
+        wx, wy = self._px_to_world(float(event.x), float(event.y))
+        self._suspend_denah_trace = True
+        try:
+            if self._drag_target == "SOURCE":
+                self.geo_vars["Dust_Source_X_m"].set(f"{wx:g}")
+                self.geo_vars["Dust_Source_Y_m"].set(f"{wy:g}")
+                label = "Sumber"
+            else:
+                vx, vy = self.unit_vars[self._drag_target]
+                vx.set(f"{wx:g}")
+                vy.set(f"{wy:g}")
+                label = self._drag_target
+        finally:
+            self._suspend_denah_trace = False
+        self.lbl_step2_info.configure(text=f"Menggeser {label}: ({wx:g}, {wy:g}) m", style="Muted.TLabel")
+        self.draw_denah()
+
+    def _on_denah_release(self, _event: tk.Event) -> None:
+        if self._drag_target:
+            self._drag_target = None
+            self.denah_canvas.configure(cursor="crosshair")
+            self.draw_denah()
+
     def draw_denah(self) -> None:
-        if not self._plot_adv_open:
+        if self._suspend_denah_trace:
             return
         c = self.denah_canvas
         c.delete("all")
-        w = max(c.winfo_width(), 380)
-        h = max(c.winfo_height(), 112)
+        w = max(c.winfo_width(), 410)
+        h = max(c.winfo_height(), 176)
 
         try:
             ax = float(self.geo_vars["Area_X_m"].get() or 10)
@@ -1478,10 +1598,11 @@ class OrbitDustNativeApp(tk.Tk):
         if not (math.isfinite(ax) and math.isfinite(ay)) or ax <= 0 or ay <= 0:
             ax, ay = 10.0, 10.0
 
-        pad = 16
-        scale = min((w - 2 * pad) / ax, (h - 2 * pad) / ay)
-        ox = (w - ax * scale) / 2
-        oy = (h - ay * scale) / 2
+        pad_l, pad_r, pad_t, pad_b = 30, 16, 14, 22
+        scale = min((w - pad_l - pad_r) / ax, (h - pad_t - pad_b) / ay)
+        ox = pad_l + (w - pad_l - pad_r - ax * scale) / 2
+        oy = pad_t + (h - pad_t - pad_b - ay * scale) / 2
+        self._denah_transform = (ax, ay, scale, ox, oy)
 
         def to_px(x: float, y: float) -> tuple[float, float]:
             return ox + x * scale, oy + (ay - y) * scale
@@ -1490,16 +1611,42 @@ class OrbitDustNativeApp(tk.Tk):
         x0, y0 = to_px(0, ay)
         x1, y1 = to_px(ax, 0)
         c.create_rectangle(x0, y0, x1, y1, outline=p["ink"], width=1.5, fill=p["surface"])
-        c.create_text(x0 + 4, y1 - 8, text=f"Area {ax:g}x{ay:g} m", anchor="w", fill=p["muted"], font=self._fonts["small"])
+
+        # Pick clean grid step (0.5, 1, 2, 5, 10 m)
+        max_dim = max(ax, ay)
+        step = 1.0
+        for cand in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0):
+            if max_dim / cand <= 12:
+                step = cand
+                break
+
+        gx = step
+        while gx < ax - 1e-6:
+            px, _ = to_px(gx, 0)
+            c.create_line(px, y0, px, y1, fill=p["border"], dash=(2, 3))
+            c.create_text(px, y1 + 9, text=f"{gx:g}", fill=p["muted"], font=self._fonts["small"])
+            gx += step
+        gy = step
+        while gy < ay - 1e-6:
+            _, py = to_px(0, gy)
+            c.create_line(x0, py, x1, py, fill=p["border"], dash=(2, 3))
+            c.create_text(x0 - 5, py, text=f"{gy:g}", anchor="e", fill=p["muted"], font=self._fonts["small"])
+            gy += step
+
+        # Origin & max axis labels
+        c.create_text(x0, y1 + 9, text="0", fill=p["muted"], font=self._fonts["small"])
+        c.create_text(x1, y1 + 9, text=f"{ax:g}m", fill=p["muted"], font=self._fonts["small"])
+        c.create_text(x0 - 5, y0, text=f"{ay:g}m", anchor="e", fill=p["muted"], font=self._fonts["small"])
 
         try:
             sx = float(self.geo_vars["Dust_Source_X_m"].get())
             sy = float(self.geo_vars["Dust_Source_Y_m"].get())
             if math.isfinite(sx) and math.isfinite(sy):
                 px, py = to_px(sx, sy)
-                c.create_line(px - 5, py - 5, px + 5, py + 5, fill=p["err"], width=2)
-                c.create_line(px - 5, py + 5, px + 5, py - 5, fill=p["err"], width=2)
-                c.create_text(px, py - 10, text="Sumber", fill=p["err"], font=self._fonts["small"])
+                r = 7 if self._drag_target == "SOURCE" else 6
+                c.create_line(px - r, py - r, px + r, py + r, fill=p["err"], width=2.5)
+                c.create_line(px - r, py + r, px + r, py - r, fill=p["err"], width=2.5)
+                c.create_text(px, py - 12, text="Sumber", fill=p["err"], font=self._fonts["small"])
         except ValueError:
             pass
 
@@ -1513,8 +1660,9 @@ class OrbitDustNativeApp(tk.Tk):
                 continue
             px, py = to_px(ux, uy)
             color = p["accent"] if self.include_vars[uid].get() else p["muted"]
-            c.create_oval(px - 4, py - 4, px + 4, py + 4, fill=color, outline=p["surface"], width=1)
-            c.create_text(px + 7, py, text=uid.replace("Unit ", "U"), anchor="w", fill=color, font=self._fonts["small"])
+            r = 7 if self._drag_target == uid else 5
+            c.create_oval(px - r, py - r, px + r, py + r, fill=color, outline=p["surface"], width=1.5)
+            c.create_text(px + 9, py, text=uid.replace("Unit ", "U"), anchor="w", fill=color, font=self._fonts["small"])
 
     def _on_setup_venv(self) -> None:
         self._set_busy(True, "Menyiapkan pustaka plot (openpyxl, matplotlib, numpy)...")
