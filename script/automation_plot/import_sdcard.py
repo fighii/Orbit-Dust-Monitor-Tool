@@ -37,6 +37,29 @@ def _windows_volume_label(drive_root: str) -> str:
         return ""
 
 
+def _linux_is_removable_device(dev_path: str) -> bool:
+    """Return True if a Linux block device (e.g. /dev/sdb1, /dev/mmcblk0p1) is removable/USB/SD."""
+    if not dev_path.startswith("/dev/"):
+        return False
+    try:
+        real_name = Path(dev_path).resolve().name
+        sys_entry = Path("/sys/class/block") / real_name
+        if not sys_entry.exists():
+            return False
+        resolved = sys_entry.resolve()
+        disk_dir = resolved.parent if (resolved / "partition").exists() else resolved
+        rem_file = disk_dir / "removable"
+        if rem_file.is_file() and rem_file.read_text(encoding="ascii", errors="ignore").strip() == "1":
+            return True
+        # USB card readers & built-in MMC/SD readers
+        disk_str = str(disk_dir)
+        if "/usb" in disk_str or disk_dir.name.startswith("mmcblk"):
+            return True
+    except OSError:
+        return False
+    return False
+
+
 def detect_sd_drives() -> list:
     """Kembalikan daftar dict {'path': Path, 'label': str} untuk kartu SD / drive removable."""
     found = []
@@ -66,7 +89,7 @@ def detect_sd_drives() -> list:
                     found.append({"path": child, "label": child.name})
                     seen.add(str(child))
     else:
-        # Linux: baca /proc/mounts untuk media yang dipasang di /media, /run/media, /mnt
+        # Linux: baca /proc/mounts dan filter hanya perangkat removable/USB/SD
         mount_prefixes = ("/media/", "/run/media/", "/mnt/")
         try:
             with open("/proc/mounts", encoding="utf-8", errors="replace") as f:
@@ -74,11 +97,14 @@ def detect_sd_drives() -> list:
                     parts = line.split()
                     if len(parts) < 3:
                         continue
+                    dev = parts[0]
                     mp = parts[1].replace("\\040", " ")
                     fstype = parts[2].lower()
                     if not mp.startswith(mount_prefixes):
                         continue
                     if fstype in ("autofs", "tmpfs", "devtmpfs", "proc", "sysfs"):
+                        continue
+                    if not _linux_is_removable_device(dev):
                         continue
                     p = Path(mp)
                     if p.is_dir() and str(p) not in seen:
