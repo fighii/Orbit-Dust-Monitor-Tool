@@ -198,7 +198,7 @@ class OrbitDustNativeApp(tk.Tk):
             self._maximize_window()
         self.after(60, self.refresh_all)
 
-    def _show_splash_if_banner(self, duration_ms: int = 1600) -> bool:
+    def _show_splash_if_banner(self, duration_ms: int = 5000) -> bool:
         """Display banner.png or banner.txt as a centered splash screen before the main window."""
         png_path = runner.ROOT_DIR / "banner.png"
         txt_path = runner.ROOT_DIR / "banner.txt"
