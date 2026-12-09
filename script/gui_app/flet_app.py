@@ -2068,7 +2068,7 @@ class OrbitFletApp:
     def _sync_segment_nav(self) -> None:
         is_line_plot = self.active_plot_tab == "dust_readings_3d_lines"
         has_multi = (not is_line_plot) and len(self.plot_segments) > 1
-        self.dd_plot_seg.visible = not is_line_plot
+        self.dd_plot_seg.visible = has_multi
         self.btn_seg_prev.visible = has_multi
         self.btn_seg_next.visible = has_multi
         if has_multi:
