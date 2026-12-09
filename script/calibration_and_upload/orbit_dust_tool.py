@@ -33,12 +33,13 @@ CAL_FILE = os.path.join(DATA_DIR, "calibration.json")
 FACTORY_FILE = os.path.join(DATA_DIR, "factory_calibration.json")
 SET_FILE = os.path.join(DATA_DIR, "settings.json")
 
+SCRIPT_BANNER_FILE = os.path.join(os.path.dirname(ROOT), "banner.txt")
 ROOT_BANNER_FILE = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "banner.txt")
 LOCAL_BANNER_FILE = os.path.join(ROOT, "banner.txt")
 
 
 def _load_banner():
-    for path in (ROOT_BANNER_FILE, LOCAL_BANNER_FILE):
+    for path in (SCRIPT_BANNER_FILE, ROOT_BANNER_FILE, LOCAL_BANNER_FILE):
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read().strip("\n")

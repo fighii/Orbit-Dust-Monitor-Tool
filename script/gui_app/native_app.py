@@ -200,8 +200,9 @@ class OrbitDustNativeApp(tk.Tk):
 
     def _show_splash_if_banner(self, duration_ms: int = 5000) -> bool:
         """Display banner.png or banner.txt as a centered splash screen before the main window."""
-        png_path = runner.ROOT_DIR / "banner.png"
-        txt_path = runner.ROOT_DIR / "banner.txt"
+        script_dir = runner.ROOT_DIR / "script"
+        png_path = script_dir / "banner.png"
+        txt_path = script_dir / "banner.txt"
         banner_img: tk.PhotoImage | None = None
         banner_txt = ""
 
@@ -282,8 +283,7 @@ class OrbitDustNativeApp(tk.Tk):
                 self.deiconify()
                 self._maximize_window()
 
-        splash.bind("<Button-1>", finish)
-        splash.bind("<Key>", finish)
+        splash.protocol("WM_DELETE_WINDOW", lambda: None)
         splash.after(duration_ms, finish)
         return True
 

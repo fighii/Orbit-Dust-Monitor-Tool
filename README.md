@@ -12,12 +12,12 @@ Semua pekerjaan dijalankan lewat **satu pintu** di folder utama ini (`start.bat`
 Orbit-Dust-Monitor-Tool-1.0/
 ├── start.bat                   Klik dua kali untuk menjalankan di Windows
 ├── start.sh                    Jalankan di Linux / macOS (bash start.sh)
-├── banner.txt                  Logo/watermark di terminal (hapus jika ingin tanpa watermark)
 ├── data/                       Folder kerja data Anda:
 │   ├── csv_data/               Tempat menyalin file CSV dari 4 kartu SD
 │   ├── excel/                  File Excel gabungan & isian koordinat
 │   └── plot/                   Hasil peta 2D, permukaan 3D, dan grafik 3D (.svg)
 ├── script/                     Program internal (jangan diubah atau dipindah):
+│   ├── banner.txt              Logo/watermark aplikasi & terminal
 │   ├── calibration_and_upload/ Modul kalibrasi & upload Arduino
 │   └── automation_plot/        Modul impor kartu SD, olah Excel, & pembuat plot
 └── bom/                        Daftar komponen (BOM) & invoice pembelian
@@ -98,7 +98,7 @@ Koneksi internet hanya dibutuhkan saat **pemakaian pertama** di masing-masing me
 
 ## 4. Menghilangkan watermark (opsional)
 
-File **`banner.txt`** di folder utama menampilkan logo/watermark di terminal. Jika Anda ingin menghilangkan tampilan watermark tersebut, cukup **hapus file `banner.txt`**; program tetap berjalan normal tanpa logo.
+File **`script/banner.txt`** menampilkan logo/watermark di aplikasi dan terminal. Jika Anda ingin menghilangkan tampilan watermark tersebut, cukup **hapus file `script/banner.txt`**; program tetap berjalan normal tanpa logo.
 
 ---
 
