@@ -90,13 +90,12 @@ class OrbitDustNativeApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Orbit Dust Monitor 1.0")
-        self.geometry(f"{COMPACT_WIDTH}x{WINDOW_HEIGHT}")
         self.minsize(COMPACT_WIDTH, 600)
 
         self._busy = False
         self._plot_adv_open = False
         self._ard_adv_open = False
-        self._viewer_open = False
+        self._viewer_open = True
         self._monitoring = False
         self._stop_event = threading.Event()
         self._photo_refs: dict[str, tk.PhotoImage] = {}
@@ -111,8 +110,21 @@ class OrbitDustNativeApp(tk.Tk):
 
         self._setup_native_theme()
         self._build_layout()
+        self._maximize_window()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(60, self.refresh_all)
+
+    def _maximize_window(self) -> None:
+        """Open window maximized across Windows, macOS, and Linux."""
+        try:
+            if os.name == "nt" or platform.system() == "Darwin":
+                self.state("zoomed")
+            else:
+                self.attributes("-zoomed", True)
+        except tk.TclError:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            self.geometry(f"{sw}x{sh}+0+0")
 
     def _setup_native_theme(self) -> None:
         style = ttk.Style(self)
@@ -159,7 +171,7 @@ class OrbitDustNativeApp(tk.Tk):
 
     def _build_layout(self) -> None:
         self.columnconfigure(0, weight=0, minsize=COMPACT_WIDTH)
-        self.columnconfigure(1, weight=0)
+        self.columnconfigure(1, weight=1, minsize=560)
         self.rowconfigure(0, weight=1)
 
         # Left main utility column
@@ -206,9 +218,10 @@ class OrbitDustNativeApp(tk.Tk):
         self._build_status_section(left)
         self._build_action_bar(left)
 
-        # Collapsible right-hand Plot Viewer
+        # Right-hand Plot Viewer (open by default for maximized layout)
         self.viewer_frame = ttk.Frame(self, padding=(0, 8, 10, 10))
         self._build_viewer(self.viewer_frame)
+        self.viewer_frame.grid(row=0, column=1, sticky="nsew")
 
     # ------------------------------------------------------------------ Tab 1: Arduino
 
@@ -533,7 +546,7 @@ class OrbitDustNativeApp(tk.Tk):
         ttk.Button(bar, text="Log / Ringkasan", command=self._open_log_dialog).grid(
             row=0, column=1, padx=(0, 4)
         )
-        self.btn_toggle_viewer = ttk.Button(bar, text="Hasil Grafik", command=self._toggle_viewer)
+        self.btn_toggle_viewer = ttk.Button(bar, text="Tutup Grafik", command=self._toggle_viewer)
         self.btn_toggle_viewer.grid(row=0, column=2, padx=(0, 4))
         ttk.Button(bar, text="TUTUP", command=self._on_close).grid(row=0, column=4)
 
@@ -603,22 +616,35 @@ class OrbitDustNativeApp(tk.Tk):
             self.plot_adv_frame.grid_forget()
             self.btn_plot_adv.configure(text="Denah & opsi lanjutan")
 
+    def _is_maximized(self) -> bool:
+        try:
+            if os.name == "nt" or platform.system() == "Darwin":
+                return self.state() == "zoomed"
+            return bool(self.attributes("-zoomed"))
+        except tk.TclError:
+            return False
+
     def _toggle_viewer(self, force_open: bool | None = None) -> None:
         target = (not self._viewer_open) if force_open is None else force_open
         if target == self._viewer_open:
             return
         self._viewer_open = target
+        maximized = self._is_maximized()
         cur_h = max(self.winfo_height(), WINDOW_HEIGHT)
         if self._viewer_open:
+            self.columnconfigure(0, weight=0, minsize=COMPACT_WIDTH)
             self.columnconfigure(1, weight=1, minsize=560)
             self.viewer_frame.grid(row=0, column=1, sticky="nsew")
             self.btn_toggle_viewer.configure(text="Tutup Grafik")
-            self.geometry(f"{EXPANDED_WIDTH}x{cur_h}")
+            if not maximized:
+                self.geometry(f"{EXPANDED_WIDTH}x{cur_h}")
         else:
             self.viewer_frame.grid_forget()
             self.columnconfigure(1, weight=0, minsize=0)
+            self.columnconfigure(0, weight=1 if maximized else 0, minsize=COMPACT_WIDTH)
             self.btn_toggle_viewer.configure(text="Hasil Grafik")
-            self.geometry(f"{COMPACT_WIDTH}x{cur_h}")
+            if not maximized:
+                self.geometry(f"{COMPACT_WIDTH}x{cur_h}")
 
     def _open_log_dialog(self) -> None:
         dlg = tk.Toplevel(self)
