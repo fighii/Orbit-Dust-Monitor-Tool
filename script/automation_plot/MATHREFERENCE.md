@@ -22,19 +22,19 @@ Untuk mengatasi keterbatasan ini, `main.py` menggabungkan **hukum peluruhan sumb
 
 Misalkan terdapat $N$ sensor aktif (maksimal 4 unit: Unit 01 sampai Unit 04; minimal 2 unit bila ada unit yang dikecualikan lewat `--exclude-units`) pada koordinat $P_i = (x_i, y_i)$ dalam meter, dan titik sumber debu pada $P_s = (x_s, y_s)$.
 
-Dari deret waktu pembacaan yang beririsan di seluruh unit, setiap sensor direpresentasikan oleh nilai **median**:
+Dari deret waktu pembacaan yang beririsan di seluruh unit, setiap sensor direpresentasikan oleh nilai **median** (bawaan, dapat juga dipilih `mean` atau `max` melalui `--statistic`):
 
 $$C_i = \operatorname{median}\bigl(\{c_i(t)\}_{t \in T_{\text{irisan}}}\bigr)$$
 
-Median dipilih (fungsi `aggregate_samples`) agar nilai wakil tiap titik tahan terhadap lonjakan singkat (*outlier*) selama periode perekaman.
+Median dipilih sebagai nilai bawaan (fungsi `aggregate_samples`) agar nilai wakil tiap titik tahan terhadap lonjakan singkat (*outlier*) selama periode perekaman. Untuk analisis dinamika waktu, data juga dapat dipecah menjadi segmen per $N$ menit (`--window-minutes 1/5/10`) dengan skala warna legend dan batas sumbu Z yang dikunci seragam memakai nilai puncak tertinggi lintas seluruh segmen dalam folder yang sama.
 
 ### 2.2 Jarak Efektif ke Sumber (Regularisasi Radius Inti)
 
 Untuk sembarang titik $P = (x, y)$ di dalam area kerja, jarak efektif terhadap titik sumber $P_s = (x_s, y_s)$ didefinisikan sebagai (fungsi `DecayModel._radius`):
 
-$$r_{\text{eff}}(P) = \sqrt{(x - x_s)^2 + (y - y_s)^2 + r_{\text{core}}^2}$$
+$$r_{\text{eff}}(P) = \sqrt{d_x^2 + d_y^2 + r_{\text{core}}^2}$$
 
-dengan $r_{\text{core}} > 0$ adalah radius inti (*core radius* / *softening radius*, bawaan `1.0 m`). Penambahan $r_{\text{core}}^2$ di dalam akar mencegah singularitas ($1/0 \to \infty$) tepat di titik sumber $P = P_s$, sehingga puncak konsentrasi tetap berhingga dan halus di sekitar zona sumber.
+dengan $d_x = x - x_s,\ d_y = y - y_s$ untuk sumber titik (atau jarak ke tepi terdekat persegi sumber berukuran $W \times H$ untuk mode sumber area, bernilai $0$ di dalam area sumber), dan $r_{\text{core}} > 0$ adalah radius inti (*core radius* / *softening radius*, bawaan `1.0 m`). Penambahan $r_{\text{core}}^2$ di dalam akar mencegah singularitas ($1/0 \to \infty$) tepat di sumber, sehingga puncak konsentrasi tetap berhingga dan halus di sekitar zona sumber.
 
 ### 2.3 Normalisasi Kekuatan Sumber dan Interpolasi IDW
 

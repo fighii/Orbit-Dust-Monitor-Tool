@@ -1,109 +1,92 @@
-# Orbit Dust Monitor Tool
+# Orbit Dust Monitor Tool 1.0
 
-Paket terpadu untuk menyiapkan perangkat **Monitor Debu Sandblasting** (Unit 01 sampai 04) dan mengolah data hasil pengukuran menjadi peta 2D, permukaan 3D, serta grafik waktu 3D.
+Paket perangkat lunak dan firmware resmi **Orbit Agency Studio** untuk mengelola **4 Unit Monitor Debu Sandblasting** (`Unit 01` sampai `Unit 04`) — mulai dari kalibrasi & upload Arduino, monitor serial + grafik real-time, impor kartu SD, penggabungan sesi CSV ke Excel, hingga pembuatan **Peta Sebaran 2D**, **Peta Sebaran 3D**, dan **Grafik Waktu 3D**.
 
-Semua pekerjaan dijalankan lewat **satu pintu** di folder utama ini (`OrbitDustApp.exe` untuk aplikasi desktop Windows, `start.bat` untuk mode terminal Windows, atau `bash script/start.sh` di Linux/macOS). Anda tidak perlu membuka folder `script/` atau memasang Arduino IDE.
+Panduan pengguna bergambar lengkap (Perangkat Keras + Aplikasi Desktop + Referensi Matematis) tersedia langsung di:
+- **[Manual_Book_Orbit_Dust_Monitor_1.0.pdf](Manual_Book_Orbit_Dust_Monitor_1.0.pdf)**
 
 ---
 
-## 1. Struktur folder
+## 1. Fitur Utama Aplikasi Desktop (Flet)
 
-```
+- **100% Portabel & Offline di Windows:** Paket rilis `OrbitDustMonitor-Windows-Offline-Bundle` (dari GitHub Actions) sudah menyertakan `OrbitDustApp.exe` (Python + Flet + `openpyxl` + `matplotlib` + `numpy`) serta `arduino-cli.exe` + `arduino:avr` + `RTClib` + `SD`. Pengguna Windows baru **tidak perlu install Python, library Python, maupun Arduino IDE**.
+- **Tab 1 — Arduino:** Deteksi port COM/USB, kalibrasi baseline sensor (`Voc` & `ADC`), pelacakan **Status Upload** per unit, upload firmware, **Monitor Serial Langsung**, dan **Grafik Garis Real-Time** (60 sampel terakhir, auto-skala Y).
+- **Tab 2 — Impor SD:** Deteksi drive kartu SD otomatis, menyaring file CSV logger valid (`U1*.CSV` s.d. `U4*.CSV`), dan menyalin aman ke `data/csv_data/` tanpa menghapus isi kartu SD.
+- **Tab 3 — Peta & Grafik:**
+  - Pemilihan **sesi CSV beririsan 4 alat** + peringatan jika file Excel sudah ada (mencegah file ganda).
+  - **Grid Interaktif** (seret posisi `U1`–`U4`, sumber **Titik** atau **Area** dengan handle resize, *snap grid*, *auto-clamp*, dan tombol **Batal / Keluar**).
+  - Pilihan statistik **Median / Mean / Max** dan interval **Keseluruhan / Per 1 / 5 / 10 menit** dengan **skala warna legend & sumbu Z seragam** antar segmen.
+  - Pratinjau **Peta Sebaran 2D**, **Peta Sebaran 3D**, dan **Grafik Waktu 3D** dengan navigasi segmen (`<` / `>`) dan toolbar **Zoom** mengambang (*scroll* & *klik-seret*).
+- **Mode Terang & Mode Gelap** serta tombol bantuan bulat **`?`** di setiap kotak bagian.
+
+---
+
+## 2. Struktur Folder Proyek
+
+```text
 Orbit-Dust-Monitor-Tool-1.0/
-├── OrbitDustApp.exe            Aplikasi desktop utama Windows (klik dua kali)
-├── start.bat                   Mode terminal Windows (klik dua kali)
-├── data/                       Folder kerja data Anda:
-│   ├── csv_data/               Tempat menyalin file CSV dari 4 kartu SD
-│   ├── excel/                  File Excel gabungan & isian koordinat
-│   └── plot/                   Hasil peta 2D, permukaan 3D, dan grafik 3D (.svg)
-├── script/                     Program internal (jangan diubah atau dipindah):
-│   ├── start.sh                Launcher terminal untuk Linux / macOS
-│   ├── banner.txt              Logo/watermark aplikasi & terminal
-│   ├── calibration_and_upload/ Modul kalibrasi & upload Arduino
-│   └── automation_plot/        Modul impor kartu SD, olah Excel, & pembuat plot
-└── bom/                        Daftar komponen (BOM) & invoice pembelian
+├── OrbitDustApp.exe                         Aplikasi desktop Windows portabel (hasil build)
+├── Manual_Book_Orbit_Dust_Monitor_1.0.pdf   Buku panduan lengkap Perangkat & Aplikasi (PDF)
+├── start.bat                                Mode terminal alternatif Windows
+├── README.md                                Ringkasan proyek ini
+├── data/                                    Folder kerja data Anda:
+│   ├── csv_data/                            File CSV hasil impor dari 4 kartu SD
+│   ├── excel/                               Workbook Excel gabungan & koordinat sensor
+│   └── plot/                                Hasil Peta 2D, Peta 3D & Grafik Waktu 3D (.svg)
+├── docs/
+│   └── manual_images/                       Foto produk studio & screenshot panduan
+├── bom/                                     Daftar komponen (BOM.xlsx) & invoice pembelian
+└── script/                                  Kode sumber & skrip internal:
+    ├── banner.txt                           Banner splash screen & watermark
+    ├── start.sh                             Launcher terminal untuk Linux / macOS
+    ├── OrbitDustNative.bat                  Launcher GUI Windows (tanpa .exe)
+    ├── build_exe.bat                        Skrip build OrbitDustApp.exe lokal di Windows
+    ├── gui_app/                             Aplikasi desktop Flet (flet_app.py), backend (runner.py) & logo (assets/)
+    ├── calibration_and_upload/              Firmware Arduino, kalibrasi, & folder .orbit (arduino-cli)
+    ├── automation_plot/                     Impor SD, penggabung Excel, pembuat peta & MATHREFERENCE.md
+    └── tests/                               Unit test otomatis (test_core_scripts.py, test_gui_runner.py)
 ```
 
-Panduan teknis rinci masing-masing modul tersedia di `script/calibration_and_upload/README.md`, `script/automation_plot/README.md`, dan `script/automation_plot/MATHREFERENCE.md`.
+---
+
+## 3. Cara Menjalankan
+
+### A. Pengguna Windows (Paket Offline — Disarankan)
+1. Unduh artifact **`OrbitDustMonitor-Windows-Offline-Bundle`** dari tab **Actions** GitHub.
+2. Ekstrak seluruh isi file `.zip` ke folder biasa (misalnya `C:\OrbitDustMonitor`). Jangan jalankan dari dalam `.zip`.
+3. Klik dua kali **`OrbitDustApp.exe`**. *(Jika muncul SmartScreen "Windows protected your PC", klik **More info** lalu **Run anyway**.)*
+
+### B. Pengguna Linux / Pengembangan
+```bash
+# Jalankan GUI desktop Flet
+script/automation_plot/.venv/bin/python script/gui_app/flet_app.py
+
+# Atau mode terminal interaktif
+bash script/start.sh
+
+# Jalankan seluruh unit test
+script/automation_plot/.venv/bin/python -m unittest discover -s script/tests -v
+```
 
 ---
 
-## 2. Persiapan pertama di komputer Windows baru (sekali saja)
+## 4. Build Otomatis Windows EXE (GitHub Actions)
 
-### Langkah 1: Ekstrak file ZIP
-
-Jangan menjalankan program dari dalam file `.zip`.
-
-1. Klik kanan file ZIP, pilih **Extract All...** (atau **Ekstrak Semua...**).
-2. Ekstrak ke folder biasa, misalnya `C:\OrbitDustMonitor`.
-3. Buka folder hasil ekstrak tersebut.
-
-### Langkah 2: Pasang Python 3.8 atau lebih baru
-
-Lewati langkah ini jika Python 3.8+ sudah terpasang.
-
-1. Buka <https://www.python.org/downloads/> dan klik tombol **Download Python 3.x.x**.
-2. Buka file installer yang selesai diunduh.
-3. **Penting**: di bagian bawah jendela pertama, **centang kotak `Add python.exe to PATH`**, lalu klik **Install Now**.
-4. Setelah selesai, klik **Close**.
-
-*(Jika terlanjur lupa mencentang: jalankan ulang installer -> pilih **Modify** -> **Next** -> centang **Add Python to environment variables** -> **Install**.)*
-
-### Langkah 3: Jalankan program
-
-- **Windows**: klik dua kali **`start.bat`** di folder utama ini (jika ekstensi disembunyikan Windows, tampil sebagai **`start`** berikon roda gigi).
-  Jika muncul layar biru **Windows protected your PC**, klik **More info** lalu **Run anyway**.
-- **Linux / macOS**: buka terminal di folder utama ini, lalu jalankan `bash script/start.sh` (atau `python3 script/gui_app/native_app.py` untuk GUI).
-
-Di menu utama (pilih pakai **panah atas/bawah + Enter** atau **ketik angka + Enter**), tersedia:
-- **1) Kalibrasi & Upload Program Arduino**
-- **2) Impor CSV dari Kartu SD** (deteksi kartu SD otomatis & salin ke `data/csv_data/`)
-- **3) Automation Plot (Olah Data & Grafik)**
-- **4) Buka folder `data`**
-
-Koneksi internet hanya dibutuhkan saat **pemakaian pertama** di masing-masing menu (mengunduh alat Arduino di menu 1, dan pustaka grafik di menu 2). Setelah itu keduanya bisa dipakai tanpa internet.
+Setiap `git push` ke branch `master` (atau pemicuan manual di tab **Actions → Build Windows EXE → Run workflow**) secara otomatis menjalankan unit test lalu menghasilkan dua artifact di `.github/workflows/build-windows-exe.yml`:
+1. **`OrbitDustMonitor-Windows-Offline-Bundle`** — paket lengkap siap pakai 100% offline untuk pengguna Windows baru.
+2. **`OrbitDustApp-windows-exe`** — file `OrbitDustApp.exe` saja untuk pembaruan cepat.
 
 ---
 
-## 3. Alur kerja dari awal sampai jadi peta
+## 5. Referensi Teknis & Matematis
 
-1. **Siapkan 4 alat** lewat `start.bat` -> menu **1 (Kalibrasi & Upload Program Arduino)** -> pilih **1 (Mode panduan)**.
-   Kalibrasi (pilih kondisi ruangan: ber-AC `8 ug/m3`, ruang biasa `22 ug/m3`, atau nol relatif `0 ug/m3`) dan upload untuk Unit 01, Unit 02, Unit 03, dan Unit 04.
-
-2. **Rekam data di lapangan**.
-   Setiap kali alat dinyalakan, Arduino otomatis membuat file baru di kartu SD sehingga file lama tidak pernah tertimpa.
-
-   Format nama file CSV di kartu SD (mengikuti batas 8 karakter kartu SD Arduino):
-
-   ```
-   U1120701.CSV
-   || | | |
-   || | | +-- nomor urut sesi di hari tersebut (01 sampai 99, bertambah otomatis)
-   || | +---- tanggal (07)
-   || +------ bulan (12 = Desember)
-   |+-------- nomor unit (1 sampai 4)
-   +--------- penanda Unit
-   ```
-
-   Contoh: `U1120701.CSV` berarti rekaman **Unit 1**, tanggal **7 Desember**, **sesi ke-01**. Jika modul RTC tidak terbaca saat alat menyala, bagian tanggal otomatis diisi `0000` (misalnya `U1000001.CSV`).
-
-3. **Impor data dari 4 kartu SD** ke folder **`data/csv_data/`**.
-   Colok kartu SD lewat card reader, lalu pilih menu **2 (Impor CSV dari Kartu SD)** di `start.bat` (program otomatis mendeteksi kartu SD dan menyalin hanya file CSV logger debu tanpa menghapus isi kartu SD). Anda juga bisa menyalin manual ke `data/csv_data/`. File lama boleh tetap dibiarkan di sana.
-
-4. **Olah data dan buat peta** lewat `start.bat` -> menu **3 (Automation Plot)** -> pilih **1 (Panduan lengkap)**.
-   - Program mencari sesi pengukuran terbaru yang beririsan di keempat alat lalu membuat file Excel di **`data/excel/`**.
-   - Buka Excel, ikuti diagram koordinat di sheet `Instructions`, lalu isi sel kuning pada sheet `Sensors` dan `Area`. Simpan (`Ctrl+S`) dan tutup Excel.
-   - Program otomatis membuat 3 file gambar `.svg` (`dust_map_2d.svg`, `dust_map_3d.svg`, `dust_readings_3d_lines.svg`) di dalam folder **`data/plot/`** yang bisa dibuka di browser atau dimasukkan ke Word/PowerPoint.
+- Dasar matematis model spasial (*source-normalized IDW*, eksponen peluruhan $k$, radius inti $r_{\text{core}}$, deteksi saturasi sensor, dan daftar pustaka ilmiah): [script/automation_plot/MATHREFERENCE.md](script/automation_plot/MATHREFERENCE.md) (juga tercantum lengkap pada **Bab 8** di [Manual_Book_Orbit_Dust_Monitor_1.0.pdf](Manual_Book_Orbit_Dust_Monitor_1.0.pdf)).
+- Dokumentasi modul kalibrasi & firmware: [script/calibration_and_upload/README.md](script/calibration_and_upload/README.md).
+- Dokumentasi modul automation plot: [script/automation_plot/README.md](script/automation_plot/README.md).
 
 ---
 
-## 4. Menghilangkan watermark (opsional)
+## 6. Dukungan Teknis
 
-File **`script/banner.txt`** menampilkan logo/watermark di aplikasi dan terminal. Jika Anda ingin menghilangkan tampilan watermark tersebut, cukup **hapus file `script/banner.txt`**; program tetap berjalan normal tanpa logo.
-
----
-
-## Dukungan
-
-**Orbit Agency Studio**, Dust Sandblasting Monitoring
-Email: fighisurya@gmail.com | WhatsApp/Telepon: +6282193216142
+**Orbit Agency Studio** — Dust Sandblasting Monitoring  
+Email: `fighisurya@gmail.com` | WhatsApp: `+62 821-9321-6142`

@@ -35,7 +35,7 @@ Anda **tidak perlu bisa pemrograman**. Cukup jalankan skrip pemandu, lalu ikuti 
 
 | File / folder | Fungsi |
 |---|---|
-| `launcher.py` | Menu utama terpadu (dijalankan dari `start.bat` / `start.sh` di folder utama) |
+| `launcher.py` | Menu utama terpadu (dijalankan dari `start.bat` atau `bash script/start.sh`) |
 | `import_sdcard.py` | Deteksi kartu SD otomatis & salin CSV logger debu ke `../../data/csv_data/` |
 | `plot_cli.py` | Menu interaktif Automation Plot (tampilan & navigasi seragam) |
 | `build_readings.py` | Menggabungkan 4 file CSV menjadi satu file Excel di `../../data/excel/` |
