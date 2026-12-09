@@ -1,0 +1,9 @@
+{
+  "fqbn": "arduino:avr:uno",
+  "port": "/dev/ttyACM0",
+  "last_unit": 4,
+  "setup_done": true,
+  "dust_sensitivity": 170.0,
+  "output_interval_ms": 1000,
+  "warmup_s": 180
+}

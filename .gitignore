@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.build_venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
+OrbitDustApp.exe
+
+# Arduino CLI local toolchain, logs, & build outputs
+script/calibration_and_upload/.orbit/
+script/calibration_and_upload/workspace/
+script/calibration_and_upload/logs/
+script/calibration_and_upload/output/
+
+# GUI previews & Excel lock files
+**/.preview/
+~$*.xlsx
+
+# OS files
+.DS_Store
+Thumbs.db

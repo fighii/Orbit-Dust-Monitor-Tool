@@ -1,0 +1,2 @@
+Salin file CSV dari kartu SD keempat alat (pola U<unit><MM><DD><NN>.CSV, mis. U1120701.CSV .. U4120701.CSV) ke folder ini.
+File lama boleh tetap di sini; program memilih sesi terbaru yang beririsan di keempat alat.

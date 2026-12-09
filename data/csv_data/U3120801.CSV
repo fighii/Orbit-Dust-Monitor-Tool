@@ -1,0 +1,5 @@
+Elapsed_s,Timestamp_ISO8601,Monitor_ID,DustDensity_ug_m3
+1,2026-12-08T11:02:38,Unit 03,37.0
+2,2026-12-08T11:02:39,Unit 03,36.5
+3,2026-12-08T11:02:40,Unit 03,37.1
+4,2026-12-08T11:02:41,Unit 03,35.2

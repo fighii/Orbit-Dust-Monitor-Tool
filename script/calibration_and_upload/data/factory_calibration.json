@@ -1,0 +1,10 @@
+{
+  "source": "Orbit Agency Studio",
+  "date": "2026-12-04",
+  "units": {
+    "1": {"median_adc": 87,  "voltage": 0.4248},
+    "2": {"median_adc": 71,  "voltage": 0.3467},
+    "3": {"median_adc": 83,  "voltage": 0.4053},
+    "4": {"median_adc": 115, "voltage": 0.5615}
+  }
+}
