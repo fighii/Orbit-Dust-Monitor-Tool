@@ -23,6 +23,13 @@ import zipfile
 
 VERSION = "1.0.0"
 
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 
 def _resolve_cal_root():
     """Locate script/calibration_and_upload in both normal Python and frozen .exe modes."""

@@ -36,6 +36,9 @@ jobs:
           flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --icon script/gui_app/assets/icon.ico --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner --hidden-import build_readings --hidden-import main --hidden-import openpyxl --hidden-import matplotlib --hidden-import numpy -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
 
       - name: Prepare offline Arduino CLI bundle (arduino:avr + RTClib + SD)
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
           python -c "import sys; sys.path.insert(0, 'script/gui_app'); import runner; res = runner.run_arduino_setup(); print(res.get('log', '')); assert res['ok'], res.get('error')"
           if (Test-Path "script/calibration_and_upload/.orbit/downloads") { Remove-Item -Recurse -Force "script/calibration_and_upload/.orbit/downloads" }
