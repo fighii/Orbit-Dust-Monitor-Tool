@@ -1023,6 +1023,7 @@ class OrbitDustNativeApp(tk.Tk):
             bot,
             text="Seret titik U1-U4 / Sumber di grid, atau pilih dari panel kiri lalu klik lokasi di grid.",
             style="Muted.TLabel",
+            wraplength=460,
         )
         self._lbl_denah_coords.grid(row=0, column=0, sticky="w")
         ttk.Button(bot, text="Simpan ke Excel", command=self._on_save_geometry).grid(row=0, column=1, padx=(8, 6))
@@ -1909,8 +1910,10 @@ class OrbitDustNativeApp(tk.Tk):
             return
         c = self.denah_canvas
         c.delete("all")
-        w = max(c.winfo_width(), 640)
-        h = max(c.winfo_height(), 460)
+        cw = c.winfo_width()
+        ch = c.winfo_height()
+        w = cw if cw > 10 else 520
+        h = ch if ch > 10 else 420
 
         try:
             ax = float(self.geo_vars["Area_X_m"].get() or 10)
@@ -1920,10 +1923,12 @@ class OrbitDustNativeApp(tk.Tk):
         if not (math.isfinite(ax) and math.isfinite(ay)) or ax <= 0 or ay <= 0:
             ax, ay = 10.0, 10.0
 
-        pad_l, pad_r, pad_t, pad_b = 30, 16, 14, 22
-        scale = min((w - pad_l - pad_r) / ax, (h - pad_t - pad_b) / ay)
-        ox = pad_l + (w - pad_l - pad_r - ax * scale) / 2
-        oy = pad_t + (h - pad_t - pad_b - ay * scale) / 2
+        pad_l, pad_r, pad_t, pad_b = 42, 26, 24, 28
+        usable_w = max(w - pad_l - pad_r, 40)
+        usable_h = max(h - pad_t - pad_b, 40)
+        scale = min(usable_w / ax, usable_h / ay)
+        ox = pad_l + (usable_w - ax * scale) / 2
+        oy = pad_t + (usable_h - ay * scale) / 2
         self._denah_transform = (ax, ay, scale, ox, oy)
 
         def to_px(x: float, y: float) -> tuple[float, float]:
@@ -1984,7 +1989,8 @@ class OrbitDustNativeApp(tk.Tk):
                 r = 8 if self._drag_target == "SOURCE" else 7
                 c.create_line(px - r, py - r, px + r, py + r, fill=p["err"], width=2.5)
                 c.create_line(px - r, py + r, px + r, py - r, fill=p["err"], width=2.5)
-                c.create_text(px, py - 14, text=src_txt, fill=p["err"], font=self._fonts["bold"])
+                lbl_y = py + 15 if sy > ay * 0.85 else py - 14
+                c.create_text(px, lbl_y, text=src_txt, fill=p["err"], font=self._fonts["bold"])
         except ValueError:
             pass
 
@@ -2001,7 +2007,15 @@ class OrbitDustNativeApp(tk.Tk):
             r = 10 if self._drag_target == uid else 8
             c.create_oval(px - r, py - r, px + r, py + r, fill=color, outline=p["surface"], width=2)
             short_u = uid.replace("Unit 0", "U").replace("Unit ", "U")
-            c.create_text(px + 12, py, text=f"{short_u} ({ux:g}, {uy:g})", anchor="w", fill=color, font=self._fonts["bold"])
+            on_right = ux > ax * 0.72
+            c.create_text(
+                px - 12 if on_right else px + 12,
+                py,
+                text=f"{short_u} ({ux:g}, {uy:g})",
+                anchor="e" if on_right else "w",
+                fill=color,
+                font=self._fonts["bold"],
+            )
 
     def _on_setup_venv(self) -> None:
         self._set_busy(True, "Menyiapkan pustaka plot (openpyxl, matplotlib, numpy)...")
