@@ -109,8 +109,8 @@ def _safe_float(raw: str | None, fallback: float) -> float:
 
 def _build_live_chart_svg(rows: list[tuple[int, str, str, float]], pal: dict[str, str]) -> bytes:
     """Render a crisp real-time SVG line chart (Dust density ug/m3 vs Time) from serial monitor rows."""
-    w, h = 640.0, 230.0
-    ml, mr, mt, mb = 52.0, 18.0, 16.0, 32.0
+    w, h = 860.0, 260.0
+    ml, mr, mt, mb = 52.0, 20.0, 18.0, 32.0
     pw, ph = w - ml - mr, h - mt - mb
     bg, grid_c, ink, muted = pal["surface"], pal["grid"], pal["ink"], pal["muted"]
     line_c, err_c = pal["secondary"], pal["err"]
@@ -397,7 +397,9 @@ class OrbitFletApp:
         self.lbl_mon_meta = ft.Text("Klik Monitor untuk membaca data serial secara langsung.", size=11, color=self.pal["muted"])
         self.mon_meter = ft.ProgressBar(value=0, height=10, border_radius=ft.BorderRadius.all(5))
         self.tbl_mon = ft.DataTable(
-            column_spacing=16,
+            expand=True,
+            column_spacing=24,
+            horizontal_margin=14,
             heading_row_height=32,
             data_row_min_height=28,
             data_row_max_height=30,
@@ -405,7 +407,7 @@ class OrbitFletApp:
                 ft.DataColumn(ft.Text("Detik", size=11, weight=ft.FontWeight.W_600)),
                 ft.DataColumn(ft.Text("Timestamp", size=11, weight=ft.FontWeight.W_600)),
                 ft.DataColumn(ft.Text("Unit", size=11, weight=ft.FontWeight.W_600)),
-                ft.DataColumn(ft.Text("Debu (ug/m3)", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Debu (ug/m3)", size=11, weight=ft.FontWeight.W_600), numeric=True),
             ],
             rows=[],
         )
@@ -660,7 +662,12 @@ class OrbitFletApp:
                                 expand=True,
                                 border=ft.Border.all(1, self.pal["border"]),
                                 border_radius=ft.BorderRadius.all(8),
-                                content=ft.Column([self.tbl_mon], scroll=ft.ScrollMode.AUTO, expand=True),
+                                content=ft.Column(
+                                    [ft.Row([self.tbl_mon], expand=True)],
+                                    scroll=ft.ScrollMode.AUTO,
+                                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                                    expand=True,
+                                ),
                             ),
                         ],
                     ),
@@ -675,8 +682,7 @@ class OrbitFletApp:
                         border=ft.Border.all(1, self.pal["border"]),
                         border_radius=ft.BorderRadius.all(8),
                         padding=ft.Padding.all(6),
-                        alignment=ft.Alignment(0, 0),
-                        content=self.live_chart_img,
+                        content=ft.Row([self.live_chart_img], expand=True),
                     ),
                     expand=True,
                 ),
