@@ -6,7 +6,9 @@ on:
     branches: [main, master]
     paths:
       - "script/gui_app/**"
-      - "build_exe.bat"
+      - "script/calibration_and_upload/orbit_dust_tool.py"
+      - "script/automation_plot/import_sdcard.py"
+      - "script/build_exe.bat"
       - ".github/workflows/build-windows-exe.yml"
 
 jobs:

@@ -5,7 +5,7 @@ REM  Jalankan sekali di Windows untuk menghasilkan OrbitDustApp.exe
 REM =====================================================================
 setlocal EnableExtensions
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "PYCMD="
 py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >nul 2>nul
@@ -20,7 +20,7 @@ if not defined PYCMD (
     exit /b 1
 )
 
-set "BUILD_VENV=%~dp0script\gui_app\.build_venv"
+set "BUILD_VENV=%~dp0gui_app\.build_venv"
 if not exist "%BUILD_VENV%\Scripts\python.exe" (
     echo Membuat lingkungan build PyInstaller...
     %PYCMD% -m venv "%BUILD_VENV%"
@@ -38,15 +38,15 @@ echo Mengompilasi OrbitDustApp.exe...
     --onefile ^
     --windowed ^
     --name OrbitDustApp ^
-    --paths "%~dp0script\gui_app" ^
-    --paths "%~dp0script\calibration_and_upload" ^
-    --paths "%~dp0script\automation_plot" ^
+    --paths "%~dp0gui_app" ^
+    --paths "%~dp0calibration_and_upload" ^
+    --paths "%~dp0automation_plot" ^
     --hidden-import orbit_dust_tool ^
     --hidden-import import_sdcard ^
-    "%~dp0script\gui_app\native_app.py"
+    "%~dp0gui_app\native_app.py"
 if errorlevel 1 goto fail
 
-copy /Y "%~dp0dist\OrbitDustApp.exe" "%~dp0OrbitDustApp.exe" >nul
+copy /Y "%~dp0..\dist\OrbitDustApp.exe" "%~dp0..\OrbitDustApp.exe" >nul
 if errorlevel 1 goto fail
 echo.
 echo SELESAI! File portabel berhasil dibuat: OrbitDustApp.exe

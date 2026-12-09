@@ -4,7 +4,7 @@ REM  Orbit Dust Monitor - Native Desktop GUI Launcher (Windows)
 REM =====================================================================
 setlocal EnableExtensions
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "PYW="
 pyw -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >nul 2>nul
@@ -25,5 +25,5 @@ if not defined PYW (
     exit /b 1
 )
 
-start "" %PYW% "%~dp0script\gui_app\native_app.py"
+start "" %PYW% "%~dp0gui_app\native_app.py"
 exit /b 0

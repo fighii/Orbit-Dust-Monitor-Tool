@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # =====================================================================
 #  Orbit Dust Monitor Tool - Launcher Utama (Linux / macOS)
-#  Cara pakai:  bash start.sh
+#  Cara pakai:  bash script/start.sh
 # =====================================================================
 
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1
 
 PY=""
 for c in python3 python; do

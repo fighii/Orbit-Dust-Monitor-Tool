@@ -2,7 +2,7 @@
 
 Paket terpadu untuk menyiapkan perangkat **Monitor Debu Sandblasting** (Unit 01 sampai 04) dan mengolah data hasil pengukuran menjadi peta 2D, permukaan 3D, serta grafik waktu 3D.
 
-Semua pekerjaan dijalankan lewat **satu pintu** di folder utama ini (`start.bat` di Windows atau `start.sh` di Linux/macOS). Anda tidak perlu membuka folder `script/` atau memasang Arduino IDE.
+Semua pekerjaan dijalankan lewat **satu pintu** di folder utama ini (`OrbitDustApp.exe` untuk aplikasi desktop Windows, `start.bat` untuk mode terminal Windows, atau `bash script/start.sh` di Linux/macOS). Anda tidak perlu membuka folder `script/` atau memasang Arduino IDE.
 
 ---
 
@@ -10,13 +10,14 @@ Semua pekerjaan dijalankan lewat **satu pintu** di folder utama ini (`start.bat`
 
 ```
 Orbit-Dust-Monitor-Tool-1.0/
-├── start.bat                   Klik dua kali untuk menjalankan di Windows
-├── start.sh                    Jalankan di Linux / macOS (bash start.sh)
+├── OrbitDustApp.exe            Aplikasi desktop utama Windows (klik dua kali)
+├── start.bat                   Mode terminal Windows (klik dua kali)
 ├── data/                       Folder kerja data Anda:
 │   ├── csv_data/               Tempat menyalin file CSV dari 4 kartu SD
 │   ├── excel/                  File Excel gabungan & isian koordinat
 │   └── plot/                   Hasil peta 2D, permukaan 3D, dan grafik 3D (.svg)
 ├── script/                     Program internal (jangan diubah atau dipindah):
+│   ├── start.sh                Launcher terminal untuk Linux / macOS
 │   ├── banner.txt              Logo/watermark aplikasi & terminal
 │   ├── calibration_and_upload/ Modul kalibrasi & upload Arduino
 │   └── automation_plot/        Modul impor kartu SD, olah Excel, & pembuat plot
@@ -52,7 +53,7 @@ Lewati langkah ini jika Python 3.8+ sudah terpasang.
 
 - **Windows**: klik dua kali **`start.bat`** di folder utama ini (jika ekstensi disembunyikan Windows, tampil sebagai **`start`** berikon roda gigi).
   Jika muncul layar biru **Windows protected your PC**, klik **More info** lalu **Run anyway**.
-- **Linux / macOS**: buka terminal di folder utama ini, lalu jalankan `bash start.sh`.
+- **Linux / macOS**: buka terminal di folder utama ini, lalu jalankan `bash script/start.sh` (atau `python3 script/gui_app/native_app.py` untuk GUI).
 
 Di menu utama (pilih pakai **panah atas/bawah + Enter** atau **ketik angka + Enter**), tersedia:
 - **1) Kalibrasi & Upload Program Arduino**
