@@ -10,6 +10,7 @@ per-1/5/10-minute maps, and 60fps InteractiveViewer zoom/pan preview.
 from __future__ import annotations
 
 import asyncio
+import html
 import math
 import os
 from pathlib import Path
@@ -115,7 +116,7 @@ def _build_live_chart_svg(rows: list[tuple[int, str, str, float]], pal: dict[str
     bg, grid_c, ink, muted = pal["surface"], pal["grid"], pal["ink"], pal["muted"]
     line_c, err_c = pal["secondary"], pal["err"]
 
-    pts = list(reversed(rows[:60]))  # chronological order
+    pts = [r for r in reversed(rows[:60]) if isinstance(r[3], (int, float)) and math.isfinite(r[3])]
     max_val = max((r[3] for r in pts), default=0.0)
     y_max = max(100.0, math.ceil((max_val * 1.15) / 50.0) * 50.0)
 
@@ -175,7 +176,8 @@ def _build_live_chart_svg(rows: list[tuple[int, str, str, float]], pal: dict[str
         # X-axis timestamps (first, middle, last)
         def _short_t(row: tuple[int, str, str, float]) -> str:
             ts = str(row[1] or "")
-            return ts[11:19] if len(ts) >= 19 else (ts[-8:] if ts else f"{row[0]}s")
+            raw_lbl = ts[11:19] if len(ts) >= 19 else (ts[-8:] if ts else f"{row[0]}s")
+            return html.escape(raw_lbl)
 
         tick_indices = sorted({0, n // 2, n - 1})
         for ti in tick_indices:

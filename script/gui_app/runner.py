@@ -877,15 +877,19 @@ def get_arduino_status() -> dict[str, Any]:
             c["age_days"] = cal_tool.cal_age_days(c)
             up = uploads.get(str(u))
             if isinstance(up, dict):
-                same = (
-                    abs(float(up.get("voc", -1.0)) - voc) < 1e-4
-                    and int(up.get("median_adc", -1)) == int(c.get("median_adc", -2))
-                    and str(up.get("cal_date", "")) == str(c.get("date", ""))
-                    and abs(float(up.get("dust_sensitivity", -1.0)) - sens) < 1e-4
-                    and int(up.get("output_interval_ms", -1)) == interval_ms
-                )
-                c["upload_status"] = "uploaded" if same else "outdated"
-                c["uploaded_at"] = str(up.get("uploaded_at", ""))
+                try:
+                    same = (
+                        abs(float(up.get("voc", -1.0)) - voc) < 1e-4
+                        and int(up.get("median_adc", -1)) == int(c.get("median_adc", -2))
+                        and str(up.get("cal_date", "")) == str(c.get("date", ""))
+                        and abs(float(up.get("dust_sensitivity", -1.0)) - sens) < 1e-4
+                        and int(up.get("output_interval_ms", -1)) == interval_ms
+                    )
+                    c["upload_status"] = "uploaded" if same else "outdated"
+                    c["uploaded_at"] = str(up.get("uploaded_at", ""))
+                except (TypeError, ValueError):
+                    c["upload_status"] = "unknown"
+                    c["uploaded_at"] = ""
             else:
                 c["upload_status"] = "unknown"
                 c["uploaded_at"] = ""
