@@ -99,6 +99,14 @@ def _save_theme_pref(mode: str) -> None:
         pass
 
 
+def _safe_float(raw: str | None, fallback: float) -> float:
+    try:
+        val = float((raw or "").strip())
+        return val if math.isfinite(val) else fallback
+    except ValueError:
+        return fallback
+
+
 def open_in_os(target: Path) -> None:
     try:
         if os.name == "nt":
@@ -1149,21 +1157,30 @@ class OrbitFletApp:
             self._notify("Pilih atau ketik port COM/USB Arduino dulu.", error=True)
             return
         unit = self._selected_unit_num()
-        warmup = int((self.tf_ard_warmup.value or "180").strip())
+        try:
+            warmup = int((self.tf_ard_warmup.value or "180").strip())
+            room_idx = int((self.dd_ard_room.value or "1").strip())
+        except ValueError:
+            self._notify("Warmup harus berupa angka bulat yang valid.", error=True)
+            return
         self.stop_event.clear()
         self._set_busy(True, f"Kalibrasi Unit {unit:02d} sedang berjalan...", cancellable=True)
+        loop = asyncio.get_running_loop()
 
         def on_prog(msg: str, pct: float) -> None:
-            self.status_bar.value = max(0.0, min(1.0, pct / 100.0))
-            self.lbl_status.value = msg
-            self.page.update()
+            def _apply() -> None:
+                self.status_bar.value = max(0.0, min(1.0, pct / 100.0))
+                self.lbl_status.value = msg
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
 
         res = await asyncio.to_thread(
             runner.run_arduino_calibration,
             unit=unit,
             port=port,
             fqbn=self.dd_ard_board.value or "arduino:avr:uno",
-            room_idx=int(self.dd_ard_room.value or "1"),
+            room_idx=room_idx,
             warmup_s=warmup,
             stop_event=self.stop_event,
             on_progress=on_prog,
@@ -1239,24 +1256,31 @@ class OrbitFletApp:
         self.btn_ard_monitor.content = "Hentikan"
         self.btn_ard_monitor.icon = ft.Icons.STOP
         self._set_busy(True, f"Monitor serial aktif di {port}...", cancellable=True)
+        loop = asyncio.get_running_loop()
 
         def on_row(sec: int, ts: str, uid: str, val: float) -> None:
-            self.lbl_mon_val.value = f"{val:.1f} ug/m3  ({uid})"
-            self.lbl_mon_val.color = self.pal["err"] if val >= 450.0 else self.pal["ink"]
-            self.lbl_mon_meta.value = f"Waktu: {ts}  |  Detik ke-{sec}" + ("  |  JENUH (>450)" if val >= 450 else "")
-            self.mon_meter.value = min(1.0, max(0.0, val / 500.0))
-            self.mon_rows.insert(0, (sec, ts, uid, val))
-            self.mon_rows = self.mon_rows[:40]
-            self.tbl_mon.rows = [
-                ft.DataRow(cells=[ft.DataCell(ft.Text(str(x), size=11)) for x in (r[0], r[1], r[2], f"{r[3]:.1f}")])
-                for r in self.mon_rows
-            ]
-            self.page.update()
+            def _apply() -> None:
+                self.lbl_mon_val.value = f"{val:.1f} ug/m3  ({uid})"
+                self.lbl_mon_val.color = self.pal["err"] if val >= 450.0 else self.pal["ink"]
+                self.lbl_mon_meta.value = f"Waktu: {ts}  |  Detik ke-{sec}" + ("  |  JENUH (>450)" if val >= 450 else "")
+                self.mon_meter.value = min(1.0, max(0.0, val / 500.0))
+                self.mon_rows.insert(0, (sec, ts, uid, val))
+                self.mon_rows = self.mon_rows[:40]
+                self.tbl_mon.rows = [
+                    ft.DataRow(cells=[ft.DataCell(ft.Text(str(x), size=11)) for x in (r[0], r[1], r[2], f"{r[3]:.1f}")])
+                    for r in self.mon_rows
+                ]
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
 
         def on_note(msg: str) -> None:
-            self.lbl_status.value = msg
-            self.lbl_status.color = self.pal["warn"]
-            self.page.update()
+            def _apply() -> None:
+                self.lbl_status.value = msg
+                self.lbl_status.color = self.pal["warn"]
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
 
         res = await asyncio.to_thread(
             runner.stream_arduino_monitor,
@@ -1726,8 +1750,8 @@ class OrbitFletApp:
                 def on_resize_area(e: ft.DragUpdateEvent) -> None:
                     if e.local_delta is None:
                         return
-                    cur_w = max(0.1, float(dlg_sw.value or 1.0))
-                    cur_h = max(0.1, float(dlg_sh.value or 1.0))
+                    cur_w = max(0.1, _safe_float(dlg_sw.value, 1.0))
+                    cur_h = max(0.1, _safe_float(dlg_sh.value, 1.0))
                     new_w = max(0.2, min(ax, snap_val(cur_w + (2.0 * e.local_delta.x) / max(scale, 1e-6), ax, ay)))
                     new_h = max(0.2, min(ay, snap_val(cur_h + (2.0 * e.local_delta.y) / max(scale, 1e-6), ax, ay)))
                     dlg_sw.value = f"{new_w:g}"
@@ -1758,10 +1782,12 @@ class OrbitFletApp:
                 if e.local_delta is None:
                     return
                 if key == "SOURCE":
-                    cx, cy = float(self.tf_geo["Dust_Source_X_m"].value or 0), float(self.tf_geo["Dust_Source_Y_m"].value or 0)
+                    cx = _safe_float(self.tf_geo["Dust_Source_X_m"].value, ax * 0.5)
+                    cy = _safe_float(self.tf_geo["Dust_Source_Y_m"].value, ay * 0.5)
                 else:
                     tx, ty = self.tf_units[key]
-                    cx, cy = float(tx.value or 0), float(ty.value or 0)
+                    cx = _safe_float(tx.value, 0.0)
+                    cy = _safe_float(ty.value, 0.0)
                 cpx, cpy = to_px(cx, cy)
                 wx, wy = to_world(cpx + e.local_delta.x, cpy + e.local_delta.y)
                 set_pos(key, wx, wy)
@@ -1790,7 +1816,7 @@ class OrbitFletApp:
             # Unit 01..04 markers
             for u in UNIT_IDS:
                 tx, ty = self.tf_units[u]
-                ux, uy = float(tx.value or 0), float(ty.value or 0)
+                ux, uy = _safe_float(tx.value, 0.0), _safe_float(ty.value, 0.0)
                 upx, upy = to_px(ux, uy)
                 short = u.replace("Unit 0", "U")
                 col = p["primary"] if self.cb_units[u].value else p["muted"]
@@ -1869,9 +1895,9 @@ class OrbitFletApp:
         def _set_src_mode(val: str) -> None:
             self.source_mode = val
             if val == "Area":
-                if float(dlg_sw.value or 0) <= 0:
+                if _safe_float(dlg_sw.value, 0.0) <= 0:
                     dlg_sw.value = "1"
-                if float(dlg_sh.value or 0) <= 0:
+                if _safe_float(dlg_sh.value, 0.0) <= 0:
                     dlg_sh.value = "1"
                 size_row.visible = True
             else:

@@ -271,6 +271,11 @@ class TestFletAppSmoke(unittest.TestCase):
                 flet_app._save_theme_pref("dark")
                 self.assertEqual(flet_app._load_saved_theme(), "dark")
 
+        self.assertEqual(flet_app._safe_float("3.5", 1.0), 3.5)
+        self.assertEqual(flet_app._safe_float("abc", 1.0), 1.0)
+        self.assertEqual(flet_app._safe_float("nan", 2.0), 2.0)
+        self.assertEqual(flet_app._safe_float(None, 4.0), 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()
