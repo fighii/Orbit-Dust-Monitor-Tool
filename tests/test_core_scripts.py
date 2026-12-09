@@ -198,6 +198,21 @@ class TestAutomationPlotCore(unittest.TestCase):
             self.assertEqual(len(list(win_prev.glob("dust_map_2d_*.png"))), 3)
             self.assertTrue((win_out / "dust_readings_3d_lines.svg").is_file())
 
+            # Area source (non-zero source_size) evaluates zero distance inside rectangle & renders cleanly
+            area_geom = plot_main.SpatialGeometry(
+                area_x=10.0,
+                area_y=10.0,
+                source=(5.0, 5.0),
+                sensor_positions=geom.sensor_positions,
+                source_size=(2.0, 2.0),
+            )
+            self.assertEqual(float(plot_main._distance_to_source(5.5, 5.5, (5.0, 5.0), (2.0, 2.0))), 0.0)
+            self.assertAlmostEqual(float(plot_main._distance_to_source(7.0, 5.0, (5.0, 5.0), (2.0, 2.0))), 1.0)
+            area_out = base / "out_area_src"
+            plot_main.generate_maps(samples, area_geom, area_out, grid_cells=8)
+            self.assertTrue((area_out / "dust_map_2d.svg").is_file())
+            self.assertTrue((area_out / "dust_map_3d.svg").is_file())
+
             # cek_koordinat handles missing Monitor_ID / Parameter headers without KeyError
             import cek_koordinat
 

@@ -38,6 +38,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -78,11 +79,20 @@ class SpatialGeometry:
     area_y: float
     source: Point
     sensor_positions: dict[str, Point]
+    source_size: Point = (0.0, 0.0)  # (width_m, height_m); (0, 0) = point source
+
+
+def _distance_to_source(x, y, source: Point, source_size: Point = (0.0, 0.0)):
+    hw = max(0.0, source_size[0] / 2.0)
+    hh = max(0.0, source_size[1] / 2.0)
+    dx = np.maximum(np.abs(np.asarray(x, dtype=float) - source[0]) - hw, 0.0)
+    dy = np.maximum(np.abs(np.asarray(y, dtype=float) - source[1]) - hh, 0.0)
+    return np.hypot(dx, dy)
 
 
 @dataclass(frozen=True)
 class DecayModel:
-    """Point-source decay field built from the representative sensor values."""
+    """Point- or area-source decay field built from the representative sensor values."""
 
     source: Point
     exponent: float
@@ -90,9 +100,10 @@ class DecayModel:
     core_radius: float
     sensors: tuple[tuple[Point, float], ...]
     idw_power: float = 2.0
+    source_size: Point = (0.0, 0.0)
 
     def _radius(self, x, y):
-        return np.hypot(np.hypot(x - self.source[0], y - self.source[1]), self.core_radius)
+        return np.hypot(_distance_to_source(x, y, self.source, self.source_size), self.core_radius)
 
     def evaluate(self, x, y):
         x = np.asarray(x, dtype=float)
@@ -100,7 +111,8 @@ class DecayModel:
         numerator = np.zeros_like(x)
         denominator = np.zeros_like(x)
         for (px, py), value in self.sensors:
-            sensor_radius = math.hypot(math.hypot(px - self.source[0], py - self.source[1]), self.core_radius)
+            dist = float(_distance_to_source(px, py, self.source, self.source_size))
+            sensor_radius = math.hypot(dist, self.core_radius)
             source_term = value * sensor_radius**self.exponent
             weight = 1.0 / np.maximum(np.hypot(x - px, y - py), 1e-9) ** self.idw_power
             numerator += weight * source_term
@@ -274,13 +286,18 @@ def load_geometry_from_excel(path: Path) -> SpatialGeometry:
     missing_settings = required_settings.difference(settings)
     if missing_settings:
         raise ValueError(f"'Area' sheet is missing settings: {', '.join(sorted(missing_settings))}")
+    source_w = max(0.0, settings.get("Dust_Source_W_m", 0.0))
+    source_h = max(0.0, settings.get("Dust_Source_H_m", 0.0))
     geometry = SpatialGeometry(
         area_x=settings["Area_X_m"],
         area_y=settings["Area_Y_m"],
         source=(settings["Dust_Source_X_m"], settings["Dust_Source_Y_m"]),
         sensor_positions=positions,
+        source_size=(source_w, source_h),
     )
     validate_geometry(geometry.area_x, geometry.area_y, geometry.source, geometry.sensor_positions)
+    if not (math.isfinite(source_w) and math.isfinite(source_h)) or source_w < 0 or source_h < 0:
+        raise ValueError("Source area dimensions must be finite non-negative numbers")
     return geometry
 
 
@@ -382,6 +399,7 @@ def estimate_decay_exponent(
     values: dict[str, float],
     status: dict[str, str],
     units: Sequence[str],
+    source_size: Point = (0.0, 0.0),
 ) -> tuple[float, str]:
     """Fit C ~ r^-k by log-log regression when the sensor distances allow it.
 
@@ -392,7 +410,7 @@ def estimate_decay_exponent(
     pairs = []
     for unit_id in units:
         x, y = sensor_positions[unit_id]
-        radius = math.hypot(x - source[0], y - source[1])
+        radius = float(_distance_to_source(x, y, source, source_size))
         if status[unit_id] == "ok" and values[unit_id] > 0 and radius > 0:
             pairs.append((radius, values[unit_id]))
     if len(pairs) < 3:
@@ -428,14 +446,14 @@ def build_model(
         raise ValueError("At least two units must remain in the model")
     if exponent is None:
         exponent, note = estimate_decay_exponent(
-            geometry.source, geometry.sensor_positions, values, status, units
+            geometry.source, geometry.sensor_positions, values, status, units, geometry.source_size
         )
     else:
         if not math.isfinite(exponent) or exponent <= 0:
             raise ValueError("Decay exponent must be a finite number greater than zero")
         note = "user-specified"
     sensors = tuple((geometry.sensor_positions[unit_id], values[unit_id]) for unit_id in units)
-    return DecayModel(geometry.source, exponent, note, core_radius, sensors)
+    return DecayModel(geometry.source, exponent, note, core_radius, sensors, source_size=geometry.source_size)
 
 
 # -------------------------------------------------------------------------- plots
@@ -556,12 +574,29 @@ def write_spatial_svg(
             zorder=6,
         )
     if _inside(geometry, geometry.source):
+        sw, sh = geometry.source_size
+        if sw > 0 and sh > 0:
+            rect = Rectangle(
+                (geometry.source[0] - sw / 2.0, geometry.source[1] - sh / 2.0),
+                sw,
+                sh,
+                facecolor="#111827",
+                alpha=0.18,
+                edgecolor="#111827",
+                linewidth=1.8,
+                linestyle="--",
+                zorder=5,
+            )
+            axes.add_patch(rect)
+            src_label = f"Dust source area ({sw:g}x{sh:g} m)\n≈{model.peak():.0f} (est.)"
+        else:
+            src_label = f"Dust source\n≈{model.peak():.0f} (est.)"
         axes.scatter(*geometry.source, s=170, marker="X", c="#111827", edgecolors="white",
                      linewidths=1.5, zorder=6)
         src_right = geometry.source[0] > centre_x
         src_top = geometry.source[1] > centre_y
         axes.annotate(
-            f"Dust source\n≈{model.peak():.0f} (est.)", xy=geometry.source,
+            src_label, xy=geometry.source,
             xytext=(-14 if src_right else 14, -14 if src_top else 14),
             textcoords="offset points",
             ha="right" if src_right else "left",
@@ -637,6 +672,12 @@ def write_spatial_surface_3d_svg(
         )
     if _inside(geometry, geometry.source):
         peak = model.peak()
+        sw, sh = geometry.source_size
+        if sw > 0 and sh > 0:
+            x0, x1 = geometry.source[0] - sw / 2.0, geometry.source[0] + sw / 2.0
+            y0, y1 = geometry.source[1] - sh / 2.0, geometry.source[1] + sh / 2.0
+            axes.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], [0, 0, 0, 0, 0],
+                      color="#111827", linewidth=1.6, linestyle="--", zorder=10)
         axes.plot([geometry.source[0]] * 2, [geometry.source[1]] * 2, [0, peak],
                   color="#111827", linewidth=1.3, linestyle="--", zorder=10)
         axes.scatter(*geometry.source, 0.0, s=90, marker="X", c="#d62728", edgecolors=INK,

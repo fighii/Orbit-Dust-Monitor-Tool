@@ -248,6 +248,16 @@ def _normalize_geometry_payload(payload: dict[str, Any]) -> tuple[dict[str, floa
             raise ValueError(f"{key} harus lebih besar dari 0.")
         area[key] = val
 
+    for opt_key in ("Dust_Source_W_m", "Dust_Source_H_m"):
+        raw_opt = area_src.get(opt_key)
+        if raw_opt is not None and raw_opt != "":
+            val = _to_finite_float(raw_opt, opt_key)
+            if val < 0:
+                raise ValueError(f"{opt_key} tidak boleh negatif.")
+            area[opt_key] = val
+        else:
+            area[opt_key] = 0.0
+
     sensors_src = payload.get("sensors")
     if not isinstance(sensors_src, dict):
         raise ValueError("Field 'sensors' wajib diisi.")
