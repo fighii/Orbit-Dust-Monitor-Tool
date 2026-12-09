@@ -1636,6 +1636,12 @@ class OrbitFletApp:
         return ax, ay
 
     def _open_grid_dialog(self) -> None:
+        # Snapshot state before opening so "Batal / Keluar" reverts any unsaved edits
+        snap_source_mode = self.source_mode
+        snap_grid = self.snap_grid
+        snap_geo = {k: tf.value for k, tf in self.tf_geo.items()}
+        snap_units = {u: (tx.value, ty.value) for u, (tx, ty) in self.tf_units.items()}
+
         self._ensure_positions_populated()
         grid_w, grid_h = 560.0, 410.0
         pad = 32.0
@@ -2002,6 +2008,17 @@ class OrbitFletApp:
                 self.tf_units[u][1].value = f"{dy:g}"
             _update_positions(refresh_lines=True)
 
+        def _cancel_and_close(_e=None) -> None:
+            self.source_mode = snap_source_mode
+            self.snap_grid = snap_grid
+            for k, val in snap_geo.items():
+                self.tf_geo[k].value = val
+            for u, (vx, vy) in snap_units.items():
+                self.tf_units[u][0].value = vx
+                self.tf_units[u][1].value = vy
+            self.page.pop_dialog()
+            self.page.update()
+
         clamp_inside()
 
         dlg = ft.AlertDialog(
@@ -2030,6 +2047,7 @@ class OrbitFletApp:
                 ),
             ),
             actions=[
+                self._btn_secondary("Batal / Keluar", ft.Icons.CLOSE, _cancel_and_close),
                 self._btn_secondary("Simpan ke Excel", ft.Icons.SAVE, lambda _e: self.page.run_task(self._save_geo_async)),
                 self._btn_primary("Selesai", ft.Icons.CHECK, lambda _e: (self.page.pop_dialog(), self.page.update())),
             ],
