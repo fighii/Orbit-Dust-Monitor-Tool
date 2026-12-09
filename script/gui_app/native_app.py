@@ -33,21 +33,68 @@ PLOT_TABS = (
     ("dust_readings_3d_lines", "Grafik Waktu 3D"),
 )
 
-# Neutral Windows-utility palette (WCAG AA/AAA contrast >= 7:1 on light surface)
-C_WIN_BG = "#F0F0F0"
-C_HEADER_BG = "#E6E9EE"
-C_SURFACE = "#FFFFFF"
-C_BORDER = "#C8C8C8"
-C_INK = "#1A1A1A"
-C_MUTED = "#505050"
-C_ACCENT = "#0067B8"
-C_OK = "#107C10"
-C_WARN = "#9D5D00"
-C_ERR = "#C42B1C"
+# Theme palettes (both meet WCAG AA/AAA contrast >= 4.5:1)
+THEMES: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#F0F0F0",
+        "header_bg": "#E6E9EE",
+        "surface": "#FFFFFF",
+        "border": "#C8C8C8",
+        "ink": "#1A1A1A",
+        "muted": "#505050",
+        "accent": "#0067B8",
+        "accent_hover": "#005599",
+        "accent_fg": "#FFFFFF",
+        "btn_bg": "#E4E4E4",
+        "btn_hover": "#D6D6D6",
+        "tab_bg": "#E1E1E1",
+        "trough": "#DFDFDF",
+        "ok": "#107C10",
+        "warn": "#9D5D00",
+        "err": "#C42B1C",
+    },
+    "dark": {
+        "bg": "#1E1E1E",
+        "header_bg": "#252526",
+        "surface": "#2B2B2B",
+        "border": "#3E3E42",
+        "ink": "#F3F3F3",
+        "muted": "#B8B8B8",
+        "accent": "#2B88D8",
+        "accent_hover": "#1F74BE",
+        "accent_fg": "#FFFFFF",
+        "btn_bg": "#333337",
+        "btn_hover": "#424247",
+        "tab_bg": "#2D2D30",
+        "trough": "#383838",
+        "ok": "#4EC96B",
+        "warn": "#F2C94C",
+        "err": "#F47067",
+    },
+}
 
 COMPACT_WIDTH = 500
 EXPANDED_WIDTH = 1100
 WINDOW_HEIGHT = 700
+THEME_PREF_FILE = runner.DATA_DIR / ".ui_theme"
+
+
+def _load_saved_theme() -> str:
+    try:
+        val = THEME_PREF_FILE.read_text(encoding="utf-8").strip().lower()
+        if val in THEMES:
+            return val
+    except OSError:
+        pass
+    return "light"
+
+
+def _save_theme_pref(mode: str) -> None:
+    try:
+        THEME_PREF_FILE.parent.mkdir(parents=True, exist_ok=True)
+        THEME_PREF_FILE.write_text(mode, encoding="utf-8")
+    except OSError:
+        pass
 
 
 def enable_windows_dpi_awareness() -> None:
@@ -98,6 +145,8 @@ class OrbitDustNativeApp(tk.Tk):
         self._monitoring = False
         self._stop_event = threading.Event()
         self._photo_refs: dict[str, tk.PhotoImage] = {}
+        self._theme_mode = _load_saved_theme()
+        self._pal = THEMES[self._theme_mode]
 
         self._boards: list[tuple[str, str]] = []
         self._room_presets: list[tuple[str, str, str, float]] = []
@@ -106,9 +155,11 @@ class OrbitDustNativeApp(tk.Tk):
         self._workbooks: list[dict[str, Any]] = []
         self._plot_dirs: list[dict[str, Any]] = []
         self._last_log_text = "Belum ada aktivitas pada sesi ini."
+        self._tab_frames: list[tk.Frame] = []
 
-        self._setup_native_theme()
+        self._setup_fonts()
         self._build_layout()
+        self._apply_theme(self._theme_mode)
         self._maximize_window()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(60, self.refresh_all)
@@ -125,33 +176,7 @@ class OrbitDustNativeApp(tk.Tk):
             sh = self.winfo_screenheight()
             self.geometry(f"{sw}x{sh}+0+0")
 
-    def _setup_native_theme(self) -> None:
-        style = ttk.Style(self)
-        available = style.theme_names()
-        if os.name == "nt" and "vista" in available:
-            style.theme_use("vista")
-            self._bg = style.lookup("TFrame", "background") or C_WIN_BG
-        elif platform.system() == "Darwin" and "aqua" in available:
-            style.theme_use("aqua")
-            self._bg = style.lookup("TFrame", "background") or C_WIN_BG
-        else:
-            if "clam" in available:
-                style.theme_use("clam")
-            self._bg = C_WIN_BG
-            style.configure(".", background=C_WIN_BG, foreground=C_INK, font=("DejaVu Sans", 9))
-            style.configure("TFrame", background=C_WIN_BG)
-            style.configure("TLabel", background=C_WIN_BG, foreground=C_INK)
-            style.configure("TLabelframe", background=C_WIN_BG, foreground=C_INK)
-            style.configure("TButton", padding=(10, 4))
-            style.configure("TCheckbutton", background=C_WIN_BG)
-            style.configure("TCombobox", fieldbackground=C_SURFACE)
-            style.configure("TEntry", fieldbackground=C_SURFACE)
-            style.configure("Treeview", background=C_SURFACE, fieldbackground=C_SURFACE, foreground=C_INK)
-            style.configure("Horizontal.TProgressbar", background=C_OK, troughcolor="#DFDFDF")
-            style.configure("TNotebook", background=C_WIN_BG)
-            style.configure("TNotebook.Tab", padding=(10, 5))
-
-        self.configure(bg=self._bg)
+    def _setup_fonts(self) -> None:
         family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
         self._fonts = {
             "title": (family, 11, "bold"),
@@ -161,12 +186,117 @@ class OrbitDustNativeApp(tk.Tk):
             "mono": ("Consolas", 9) if os.name == "nt" else ("DejaVu Sans Mono", 9),
             "readout": (family, 14, "bold"),
         }
+
+    def _apply_theme(self, mode: str) -> None:
+        self._theme_mode = mode if mode in THEMES else "light"
+        p = THEMES[self._theme_mode]
+        self._pal = p
+        style = ttk.Style(self)
+        available = style.theme_names()
+
+        if self._theme_mode == "light" and os.name == "nt" and "vista" in available:
+            style.theme_use("vista")
+            self._bg = style.lookup("TFrame", "background") or p["bg"]
+        elif self._theme_mode == "light" and platform.system() == "Darwin" and "aqua" in available:
+            style.theme_use("aqua")
+            self._bg = style.lookup("TFrame", "background") or p["bg"]
+        else:
+            if "clam" in available:
+                style.theme_use("clam")
+            self._bg = p["bg"]
+            style.configure(".", background=p["bg"], foreground=p["ink"], font=self._fonts["base"])
+            style.configure("TFrame", background=p["bg"])
+            style.configure("TLabel", background=p["bg"], foreground=p["ink"])
+            style.configure("TLabelframe", background=p["bg"], foreground=p["ink"], bordercolor=p["border"])
+            style.configure("TLabelframe.Label", background=p["bg"], foreground=p["ink"])
+            style.configure("TButton", background=p["btn_bg"], foreground=p["ink"], bordercolor=p["border"], padding=(10, 4))
+            style.map(
+                "TButton",
+                background=[("active", p["btn_hover"]), ("disabled", p["bg"])],
+                foreground=[("disabled", p["muted"])],
+            )
+            style.configure(
+                "Primary.TButton",
+                background=p["accent"],
+                foreground=p["accent_fg"],
+                bordercolor=p["accent"],
+                font=self._fonts["bold"],
+                padding=(14, 5),
+            )
+            style.map(
+                "Primary.TButton",
+                background=[("active", p["accent_hover"]), ("disabled", p["btn_bg"])],
+                foreground=[("disabled", p["muted"])],
+            )
+            style.configure("TCheckbutton", background=p["bg"], foreground=p["ink"])
+            style.map("TCheckbutton", background=[("active", p["bg"])])
+            style.configure(
+                "TCombobox",
+                fieldbackground=p["surface"],
+                background=p["btn_bg"],
+                foreground=p["ink"],
+                arrowcolor=p["ink"],
+                bordercolor=p["border"],
+            )
+            style.map(
+                "TCombobox",
+                fieldbackground=[("readonly", p["surface"]), ("disabled", p["bg"])],
+                foreground=[("readonly", p["ink"]), ("disabled", p["muted"])],
+            )
+            style.configure(
+                "TEntry",
+                fieldbackground=p["surface"],
+                foreground=p["ink"],
+                insertcolor=p["ink"],
+                bordercolor=p["border"],
+            )
+            style.configure(
+                "Treeview",
+                background=p["surface"],
+                fieldbackground=p["surface"],
+                foreground=p["ink"],
+                bordercolor=p["border"],
+            )
+            style.configure("Treeview.Heading", background=p["btn_bg"], foreground=p["ink"], bordercolor=p["border"])
+            style.map("Treeview", background=[("selected", p["accent"])], foreground=[("selected", p["accent_fg"])])
+            style.configure("Horizontal.TProgressbar", background=p["ok"], troughcolor=p["trough"], bordercolor=p["border"])
+            style.configure("TNotebook", background=p["bg"], bordercolor=p["border"])
+            style.configure("TNotebook.Tab", background=p["tab_bg"], foreground=p["ink"], padding=(10, 5))
+            style.map("TNotebook.Tab", background=[("selected", p["bg"])], foreground=[("selected", p["ink"])])
+            style.configure("Vertical.TScrollbar", background=p["btn_bg"], troughcolor=p["bg"], arrowcolor=p["ink"])
+
+        self.configure(bg=self._bg)
+        self.option_add("*TCombobox*Listbox.background", p["surface"])
+        self.option_add("*TCombobox*Listbox.foreground", p["ink"])
+        self.option_add("*TCombobox*Listbox.selectBackground", p["accent"])
+        self.option_add("*TCombobox*Listbox.selectForeground", p["accent_fg"])
+
         style.configure("Section.TLabelframe.Label", font=self._fonts["bold"])
-        style.configure("Muted.TLabel", foreground=C_MUTED, font=self._fonts["small"])
-        style.configure("Ok.TLabel", foreground=C_OK, font=self._fonts["small"])
-        style.configure("Warn.TLabel", foreground=C_WARN, font=self._fonts["small"])
-        style.configure("Err.TLabel", foreground=C_ERR, font=self._fonts["small"])
-        style.configure("Primary.TButton", font=self._fonts["bold"], padding=(14, 5))
+        style.configure("Muted.TLabel", foreground=p["muted"], font=self._fonts["small"])
+        style.configure("Ok.TLabel", foreground=p["ok"], font=self._fonts["small"])
+        style.configure("Warn.TLabel", foreground=p["warn"], font=self._fonts["small"])
+        style.configure("Err.TLabel", foreground=p["err"], font=self._fonts["small"])
+        if self._theme_mode == "light" and (os.name == "nt" or platform.system() == "Darwin"):
+            style.configure("Primary.TButton", font=self._fonts["bold"], padding=(14, 5))
+
+        # Update non-ttk tk widgets
+        self.hdr_frame.configure(bg=p["header_bg"], highlightbackground=p["border"])
+        self.lbl_app_title.configure(bg=p["header_bg"], fg=p["ink"])
+        self.lbl_top_summary.configure(bg=p["header_bg"], fg=p["muted"])
+        self.lbl_mon_val.configure(bg=self._bg, fg=p["ink"])
+        self.denah_canvas.configure(bg=p["surface"], highlightbackground=p["border"])
+        for frame in self._tab_frames:
+            frame.configure(bg=p["surface"])
+        for lbl in self.tab_labels.values():
+            lbl.configure(bg=p["surface"], fg=p["muted"])
+
+        self.btn_theme.configure(text="Mode Terang" if self._theme_mode == "dark" else "Mode Gelap")
+        self.draw_denah()
+
+    def _on_toggle_theme(self) -> None:
+        next_mode = "light" if self._theme_mode == "dark" else "dark"
+        self._apply_theme(next_mode)
+        _save_theme_pref(next_mode)
 
     def _build_layout(self) -> None:
         self.columnconfigure(0, weight=1)
@@ -178,20 +308,22 @@ class OrbitDustNativeApp(tk.Tk):
         root.rowconfigure(1, weight=1)
 
         # Compact top summary strip
-        hdr = tk.Frame(root, bg=C_HEADER_BG, highlightbackground=C_BORDER, highlightthickness=1)
-        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        tk.Label(
-            hdr,
+        p = self._pal
+        self.hdr_frame = tk.Frame(root, bg=p["header_bg"], highlightbackground=p["border"], highlightthickness=1)
+        self.hdr_frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self.lbl_app_title = tk.Label(
+            self.hdr_frame,
             text="Orbit Dust Monitor Tool",
-            bg=C_HEADER_BG,
-            fg=C_INK,
+            bg=p["header_bg"],
+            fg=p["ink"],
             font=self._fonts["title"],
-        ).pack(anchor="w", padx=10, pady=(6, 0))
+        )
+        self.lbl_app_title.pack(anchor="w", padx=10, pady=(6, 0))
         self.lbl_top_summary = tk.Label(
-            hdr,
+            self.hdr_frame,
             text="Memeriksa status perangkat & folder data...",
-            bg=C_HEADER_BG,
-            fg=C_MUTED,
+            bg=p["header_bg"],
+            fg=p["muted"],
             font=self._fonts["small"],
         )
         self.lbl_top_summary.pack(anchor="w", padx=10, pady=(1, 6))
@@ -331,8 +463,8 @@ class OrbitDustNativeApp(tk.Tk):
         self.lbl_mon_val = tk.Label(
             mon,
             text="- ug/m3",
-            bg=self._bg,
-            fg=C_INK,
+            bg=self._pal["bg"],
+            fg=self._pal["ink"],
             font=self._fonts["readout"],
             anchor="w",
         )
@@ -505,7 +637,11 @@ class OrbitDustNativeApp(tk.Tk):
         self.plot_adv_frame = ttk.Frame(geo_box)
         self.plot_adv_frame.columnconfigure(0, weight=1)
         self.denah_canvas = tk.Canvas(
-            self.plot_adv_frame, height=115, bg=C_SURFACE, highlightbackground=C_BORDER, highlightthickness=1
+            self.plot_adv_frame,
+            height=115,
+            bg=self._pal["surface"],
+            highlightbackground=self._pal["border"],
+            highlightthickness=1,
         )
         self.denah_canvas.grid(row=0, column=0, sticky="ew", pady=(5, 5))
 
@@ -559,7 +695,7 @@ class OrbitDustNativeApp(tk.Tk):
     def _build_action_bar(self, parent: ttk.Frame) -> None:
         bar = ttk.Frame(parent)
         bar.grid(row=3, column=0, sticky="ew")
-        bar.columnconfigure(2, weight=1)
+        bar.columnconfigure(3, weight=1)
 
         ttk.Button(bar, text="Folder Data", command=lambda: open_in_os(runner.DATA_DIR)).grid(
             row=0, column=0, padx=(0, 4)
@@ -567,7 +703,9 @@ class OrbitDustNativeApp(tk.Tk):
         ttk.Button(bar, text="Log / Ringkasan", command=self._open_log_dialog).grid(
             row=0, column=1, padx=(0, 4)
         )
-        ttk.Button(bar, text="TUTUP", command=self._on_close).grid(row=0, column=3)
+        self.btn_theme = ttk.Button(bar, text="Mode Gelap", command=self._on_toggle_theme)
+        self.btn_theme.grid(row=0, column=2, padx=(0, 4))
+        ttk.Button(bar, text="TUTUP", command=self._on_close).grid(row=0, column=4)
 
     def _build_viewer(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
@@ -601,12 +739,13 @@ class OrbitDustNativeApp(tk.Tk):
 
         self.tab_labels: dict[str, tk.Label] = {}
         for key, title in PLOT_TABS:
-            frame = tk.Frame(self.notebook, bg=C_SURFACE)
+            frame = tk.Frame(self.notebook, bg=self._pal["surface"])
+            self._tab_frames.append(frame)
             lbl = tk.Label(
                 frame,
                 text="Belum ada pratinjau.\nJalankan MULAI pada tab 3. Peta & Grafik untuk melihat hasil.",
-                bg=C_SURFACE,
-                fg=C_MUTED,
+                bg=self._pal["surface"],
+                fg=self._pal["muted"],
                 font=self._fonts["base"],
                 justify="center",
             )
@@ -649,7 +788,14 @@ class OrbitDustNativeApp(tk.Tk):
         frame.rowconfigure(0, weight=1)
 
         txt = tk.Text(
-            frame, bg=C_SURFACE, fg=C_INK, font=self._fonts["mono"], relief="solid", borderwidth=1, wrap="word"
+            frame,
+            bg=self._pal["surface"],
+            fg=self._pal["ink"],
+            insertbackground=self._pal["ink"],
+            font=self._fonts["mono"],
+            relief="solid",
+            borderwidth=1,
+            wrap="word",
         )
         txt.insert("1.0", self._last_log_text)
         txt.configure(state="disabled")
@@ -1087,7 +1233,7 @@ class OrbitDustNativeApp(tk.Tk):
 
         def on_row(elapsed: int, ts: str, unit_id: str, val: float) -> None:
             def _update() -> None:
-                color = C_ERR if val >= 450.0 else C_INK
+                color = self._pal["err"] if val >= 450.0 else self._pal["ink"]
                 self.lbl_mon_val.configure(text=f"{val:.1f} ug/m3  ({unit_id})", fg=color)
                 self.lbl_mon_meta.configure(
                     text=f"Waktu: {ts}  |  Detik ke-{elapsed}" + ("  |  JENUH (>450)" if val >= 450 else ""),
@@ -1282,19 +1428,20 @@ class OrbitDustNativeApp(tk.Tk):
         def to_px(x: float, y: float) -> tuple[float, float]:
             return ox + x * scale, oy + (ay - y) * scale
 
+        p = self._pal
         x0, y0 = to_px(0, ay)
         x1, y1 = to_px(ax, 0)
-        c.create_rectangle(x0, y0, x1, y1, outline=C_INK, width=1.5, fill=C_SURFACE)
-        c.create_text(x0 + 4, y1 - 8, text=f"Area {ax:g}x{ay:g} m", anchor="w", fill=C_MUTED, font=self._fonts["small"])
+        c.create_rectangle(x0, y0, x1, y1, outline=p["ink"], width=1.5, fill=p["surface"])
+        c.create_text(x0 + 4, y1 - 8, text=f"Area {ax:g}x{ay:g} m", anchor="w", fill=p["muted"], font=self._fonts["small"])
 
         try:
             sx = float(self.geo_vars["Dust_Source_X_m"].get())
             sy = float(self.geo_vars["Dust_Source_Y_m"].get())
             if math.isfinite(sx) and math.isfinite(sy):
                 px, py = to_px(sx, sy)
-                c.create_line(px - 5, py - 5, px + 5, py + 5, fill=C_ERR, width=2)
-                c.create_line(px - 5, py + 5, px + 5, py - 5, fill=C_ERR, width=2)
-                c.create_text(px, py - 10, text="Sumber", fill=C_ERR, font=self._fonts["small"])
+                c.create_line(px - 5, py - 5, px + 5, py + 5, fill=p["err"], width=2)
+                c.create_line(px - 5, py + 5, px + 5, py - 5, fill=p["err"], width=2)
+                c.create_text(px, py - 10, text="Sumber", fill=p["err"], font=self._fonts["small"])
         except ValueError:
             pass
 
@@ -1307,8 +1454,8 @@ class OrbitDustNativeApp(tk.Tk):
             if not (math.isfinite(ux) and math.isfinite(uy)):
                 continue
             px, py = to_px(ux, uy)
-            color = C_ACCENT if self.include_vars[uid].get() else C_MUTED
-            c.create_oval(px - 4, py - 4, px + 4, py + 4, fill=color, outline=C_SURFACE, width=1)
+            color = p["accent"] if self.include_vars[uid].get() else p["muted"]
+            c.create_oval(px - 4, py - 4, px + 4, py + 4, fill=color, outline=p["surface"], width=1)
             c.create_text(px + 7, py, text=uid.replace("Unit ", "U"), anchor="w", fill=color, font=self._fonts["small"])
 
     def _on_setup_venv(self) -> None:

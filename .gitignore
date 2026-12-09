@@ -16,8 +16,9 @@ script/calibration_and_upload/workspace/
 script/calibration_and_upload/logs/
 script/calibration_and_upload/output/
 
-# GUI previews & Excel lock files
+# GUI previews, theme pref, & Excel lock files
 **/.preview/
+data/.ui_theme
 ~$*.xlsx
 
 # OS files
