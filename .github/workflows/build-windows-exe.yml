@@ -35,9 +35,35 @@ jobs:
         run: |
           flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner --hidden-import build_readings --hidden-import main --hidden-import openpyxl --hidden-import matplotlib --hidden-import numpy -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
 
-      - name: Upload OrbitDustApp.exe artifact
+      - name: Prepare offline Arduino CLI bundle (arduino:avr + RTClib + SD)
+        run: |
+          python -c "import sys; sys.path.insert(0, 'script/gui_app'); import runner; res = runner.run_arduino_setup(); print(res.get('log', '')); assert res['ok'], res.get('error')"
+          if (Test-Path "script/calibration_and_upload/.orbit/downloads") { Remove-Item -Recurse -Force "script/calibration_and_upload/.orbit/downloads" }
+
+      - name: Assemble 100% Offline Windows Portable Bundle
+        shell: pwsh
+        run: |
+          $out = "release/Orbit-Dust-Monitor-Tool-1.0-Windows"
+          New-Item -ItemType Directory -Force -Path "$out/data/csv_data", "$out/data/excel", "$out/data/plot", "$out/script/calibration_and_upload" | Out-Null
+          Copy-Item "dist/OrbitDustApp.exe" "$out/OrbitDustApp.exe"
+          if (Test-Path "Manual_Book_Orbit_Dust_Monitor_1.0.pdf") { Copy-Item "Manual_Book_Orbit_Dust_Monitor_1.0.pdf" "$out/" }
+          if (Test-Path "README.md") { Copy-Item "README.md" "$out/" }
+          if (Test-Path "script/banner.txt") { Copy-Item "script/banner.txt" "$out/script/" }
+          if (Test-Path "script/banner.png") { Copy-Item "script/banner.png" "$out/script/" }
+          Copy-Item -Recurse "script/calibration_and_upload/firmware" "$out/script/calibration_and_upload/firmware"
+          Copy-Item -Recurse "script/calibration_and_upload/data" "$out/script/calibration_and_upload/data"
+          Copy-Item -Recurse "script/calibration_and_upload/.orbit" "$out/script/calibration_and_upload/.orbit"
+
+      - name: Upload OrbitDustApp.exe artifact (EXE only)
         uses: actions/upload-artifact@v4
         with:
           name: OrbitDustApp-windows-exe
           path: dist/OrbitDustApp.exe
+          if-no-files-found: error
+
+      - name: Upload 100% Offline Windows Portable Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDustMonitor-Windows-Offline-Bundle
+          path: release/Orbit-Dust-Monitor-Tool-1.0-Windows
           if-no-files-found: error

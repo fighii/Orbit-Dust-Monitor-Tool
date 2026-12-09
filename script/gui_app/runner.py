@@ -1054,9 +1054,14 @@ def get_arduino_status() -> dict[str, Any]:
                 c["upload_status"] = "unknown"
                 c["uploaded_at"] = ""
         cals[u] = c
+    bundled_ready = bool(
+        cli
+        and Path(cal_tool.TOOL_DIR, "data", "packages", "arduino", "hardware", "avr").is_dir()
+        and Path(cal_tool.TOOL_DIR, "user", "libraries", "RTClib").is_dir()
+    )
     return {
         "cli_path": cli or "",
-        "cli_ready": bool(cli and s.get("setup_done")),
+        "cli_ready": bool((cli and s.get("setup_done")) or bundled_ready),
         "settings": s,
         "boards": list(cal_tool.BOARDS),
         "room_presets": list(cal_tool.ROOM_PRESETS),

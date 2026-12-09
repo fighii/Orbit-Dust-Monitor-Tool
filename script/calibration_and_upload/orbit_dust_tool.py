@@ -22,7 +22,20 @@ import urllib.request
 import zipfile
 
 VERSION = "1.0.0"
-ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_cal_root():
+    """Locate script/calibration_and_upload in both normal Python and frozen .exe modes."""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        for base in (exe_dir, os.path.dirname(exe_dir), os.getcwd()):
+            cand = os.path.join(base, "script", "calibration_and_upload")
+            if os.path.isdir(os.path.join(cand, "firmware")):
+                return cand
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+ROOT = _resolve_cal_root()
 FW_DIR = os.path.join(ROOT, "firmware")
 WORK_DIR = os.path.join(ROOT, "workspace")
 OUT_DIR = os.path.join(ROOT, "output")
