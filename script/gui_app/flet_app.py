@@ -1509,6 +1509,11 @@ class OrbitFletApp:
             return
 
         selected_idx = {"val": sessions[0]["index"]}
+        lbl_detail_hdr = ft.Text(
+            f"Detail File CSV & Timestamp Beririsan (Sesi #{sessions[0]['index']}):",
+            size=12,
+            weight=ft.FontWeight.W_600,
+        )
         tbl_files = ft.DataTable(
             column_spacing=14,
             heading_row_height=30,
@@ -1523,8 +1528,9 @@ class OrbitFletApp:
             rows=[],
         )
 
-        def populate_files(sess: dict[str, Any]) -> None:
-            selected_idx["val"] = sess["index"]
+        tile_cards: dict[int, tuple[ft.Container, ft.Icon]] = {}
+
+        def _build_rows(sess: dict[str, Any]) -> list[ft.DataRow]:
             rows = []
             for f in sess["files"]:
                 fspan = f"{f['start'][11:]} - {f['end'][11:]}" if f["start"][:10] == f["end"][:10] else f"{f['start']} - {f['end']}"
@@ -1536,30 +1542,64 @@ class OrbitFletApp:
                 rows.append(
                     ft.DataRow(cells=[ft.DataCell(ft.Text(x, size=11)) for x in (f["unit_id"], f["name"], fspan, ospan)])
                 )
-            tbl_files.rows = rows
-            self.page.update()
+            return rows
 
-        sess_tiles = ft.Column(
-            spacing=6,
-            controls=[
-                ft.Container(
-                    bgcolor=self.pal["header"],
-                    border=ft.Border.all(1, self.pal["border"]),
-                    border_radius=ft.BorderRadius.all(8),
-                    ink=True,
-                    on_click=lambda _e, s=s: populate_files(s),
-                    content=ft.ListTile(
-                        dense=True,
-                        leading=ft.Icon(ft.Icons.EVENT_AVAILABLE, color=self.pal["accent"], size=18),
-                        title=ft.Text(f"Sesi #{s['index']}  |  Tanggal {s['date']}", size=12, weight=ft.FontWeight.W_600),
-                        subtitle=ft.Text(f"Irisan: {s['time_range']}  ({s['duration_s']} detik)", size=11),
-                        trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18),
-                    ),
-                )
-                for s in sessions
-            ],
+        def populate_files(sess: dict[str, Any], *, update_ui: bool = True) -> None:
+            idx = sess["index"]
+            selected_idx["val"] = idx
+            lbl_detail_hdr.value = f"Detail File CSV & Timestamp Beririsan (Sesi #{idx} | {sess['date']}):"
+            tbl_files.rows = _build_rows(sess)
+            for s_idx, (card, trail_ic) in tile_cards.items():
+                is_sel = s_idx == idx
+                card.border = ft.Border.all(2 if is_sel else 1, self.pal["primary"] if is_sel else self.pal["border"])
+                card.bgcolor = ft.Colors.with_opacity(0.10, self.pal["primary"]) if is_sel else self.pal["header"]
+                trail_ic.icon = ft.Icons.CHECK_CIRCLE if is_sel else ft.Icons.CHEVRON_RIGHT
+                trail_ic.color = self.pal["accent"] if is_sel else self.pal["muted"]
+            if update_ui:
+                dlg_content.update()
+
+        tile_controls: list[ft.Control] = []
+        for s in sessions:
+            trail = ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18, color=self.pal["muted"])
+            card = ft.Container(
+                bgcolor=self.pal["header"],
+                border=ft.Border.all(1, self.pal["border"]),
+                border_radius=ft.BorderRadius.all(8),
+                content=ft.ListTile(
+                    dense=True,
+                    leading=ft.Icon(ft.Icons.EVENT_AVAILABLE, color=self.pal["accent"], size=18),
+                    title=ft.Text(f"Sesi #{s['index']}  |  Tanggal {s['date']}", size=12, weight=ft.FontWeight.W_600),
+                    subtitle=ft.Text(f"Irisan: {s['time_range']}  ({s['duration_s']} detik)", size=11),
+                    trailing=trail,
+                    on_click=lambda _e, sess=s: populate_files(sess),
+                ),
+            )
+            tile_cards[s["index"]] = (card, trail)
+            tile_controls.append(card)
+
+        sess_tiles = ft.Container(
+            height=min(185, max(72, len(sessions) * 64)),
+            content=ft.Column(spacing=6, scroll=ft.ScrollMode.AUTO, controls=tile_controls),
         )
-        populate_files(sessions[0])
+
+        dlg_content = ft.Container(
+            width=740,
+            height=430,
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text(f"Ditemukan {len(sessions)} sesi beririsan dari {res.get('total_csvs', 0)} file CSV.", size=12),
+                    sess_tiles,
+                    ft.Divider(height=1),
+                    lbl_detail_hdr,
+                    ft.Container(
+                        expand=True,
+                        content=ft.Column([tbl_files], scroll=ft.ScrollMode.AUTO, expand=True),
+                    ),
+                ],
+            ),
+        )
+        populate_files(sessions[0], update_ui=False)
 
         async def do_export(idx: int) -> None:
             self.page.pop_dialog()
@@ -1578,21 +1618,7 @@ class OrbitFletApp:
         dlg = ft.AlertDialog(
             modal=True,
             title=ft.Text("Pilih Sesi Pengambilan Data (4 Alat)", size=15, weight=ft.FontWeight.BOLD),
-            content=ft.Container(
-                width=720,
-                height=420,
-                content=ft.Column(
-                    spacing=10,
-                    scroll=ft.ScrollMode.AUTO,
-                    controls=[
-                        ft.Text(f"Ditemukan {len(sessions)} sesi beririsan dari {res.get('total_csvs', 0)} file CSV.", size=12),
-                        sess_tiles,
-                        ft.Divider(height=1),
-                        ft.Text("Detail File CSV & Timestamp Beririsan:", size=12, weight=ft.FontWeight.W_600),
-                        tbl_files,
-                    ],
-                ),
-            ),
+            content=dlg_content,
             actions=[
                 self._btn_secondary("Export Semua File", None, lambda _e: self.page.run_task(do_export, 0)),
                 self._btn_primary("Export Sesi Terpilih", ft.Icons.CHECK, lambda _e: self.page.run_task(do_export, selected_idx["val"])),
