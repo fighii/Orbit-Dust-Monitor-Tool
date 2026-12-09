@@ -168,6 +168,19 @@ class OrbitDustNativeApp(tk.Tk):
         self._plot_segments: list[tuple[str, str]] = []  # (suffix, label)
         self._last_log_text = "Belum ada aktivitas pada sesi ini."
         self._tab_frames: list[tk.Frame] = []
+        self._orig_photos: dict[str, tk.PhotoImage] = {}
+        self._zoom_levels: tuple[tuple[str, int, int], ...] = (
+            ("50%", 1, 2),
+            ("67%", 2, 3),
+            ("75%", 3, 4),
+            ("100%", 1, 1),
+            ("125%", 5, 4),
+            ("150%", 3, 2),
+            ("200%", 2, 1),
+            ("250%", 5, 2),
+            ("300%", 3, 1),
+        )
+        self._zoom_idx: dict[str, int] = {key: 3 for key, _ in PLOT_TABS}  # default 100%
         self._drag_target: str | None = None
         self._denah_transform: tuple[float, float, float, float, float] = (10.0, 10.0, 10.0, 20.0, 20.0)
         self._suspend_denah_trace = False
@@ -310,8 +323,9 @@ class OrbitDustNativeApp(tk.Tk):
             self.denah_canvas.configure(bg=p["surface"], highlightbackground=p["border"])
         for frame in self._tab_frames:
             frame.configure(bg=p["surface"])
-        for lbl in self.tab_labels.values():
-            lbl.configure(bg=p["surface"], fg=p["muted"])
+        for canvas in self.tab_canvases.values():
+            canvas.configure(bg=p["surface"])
+            canvas.itemconfigure("placeholder", fill=p["muted"])
 
         self.btn_theme.configure(text="Mode Terang" if self._theme_mode == "dark" else "Mode Gelap")
         self.draw_denah()
@@ -790,33 +804,46 @@ class OrbitDustNativeApp(tk.Tk):
         self.cmb_plot_seg.grid(row=0, column=1, padx=(0, 6))
         self.cmb_plot_seg.bind("<<ComboboxSelected>>", lambda _e: self._on_plot_seg_changed())
 
-        ttk.Button(hdr, text="Buka SVG", command=self._on_open_svg).grid(row=0, column=2, padx=(0, 4))
+        ttk.Button(hdr, text="-", width=3, command=lambda: self._step_preview_zoom(-1)).grid(row=0, column=2, padx=(0, 2))
+        self.lbl_zoom_pct = ttk.Label(hdr, text="100%", width=5, anchor="center", style="Muted.TLabel")
+        self.lbl_zoom_pct.grid(row=0, column=3, padx=(0, 2))
+        ttk.Button(hdr, text="+", width=3, command=lambda: self._step_preview_zoom(1)).grid(row=0, column=4, padx=(0, 2))
+        ttk.Button(hdr, text="Reset", width=6, command=self._reset_preview_zoom).grid(row=0, column=5, padx=(0, 6))
+
+        ttk.Button(hdr, text="Buka SVG", command=self._on_open_svg).grid(row=0, column=6, padx=(0, 4))
         ttk.Button(
             hdr,
             text="Buka Folder",
             command=lambda: open_in_os(
                 runner.PLOT_DIR / self.var_plot_dir.get() if self.var_plot_dir.get() else runner.PLOT_DIR
             ),
-        ).grid(row=0, column=3)
+        ).grid(row=0, column=7)
 
         self.notebook = ttk.Notebook(box)
         self.notebook.grid(row=1, column=0, sticky="nsew")
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._sync_zoom_label())
 
-        self.tab_labels: dict[str, tk.Label] = {}
+        self.tab_canvases: dict[str, tk.Canvas] = {}
         for key, title in PLOT_TABS:
             frame = tk.Frame(self.notebook, bg=self._pal["surface"])
             self._tab_frames.append(frame)
-            lbl = tk.Label(
-                frame,
-                text="Belum ada pratinjau.\nJalankan MULAI pada tab 3. Peta & Grafik untuk melihat hasil.",
-                bg=self._pal["surface"],
-                fg=self._pal["muted"],
-                font=self._fonts["base"],
-                justify="center",
-            )
-            lbl.pack(fill="both", expand=True, padx=10, pady=10)
+            frame.columnconfigure(0, weight=1)
+            frame.rowconfigure(0, weight=1)
+
+            canvas = tk.Canvas(frame, bg=self._pal["surface"], highlightthickness=0)
+            canvas.grid(row=0, column=0, sticky="nsew")
+            canvas.bind("<ButtonPress-1>", lambda e, c=canvas: c.scan_mark(e.x, e.y))
+            canvas.bind("<B1-Motion>", lambda e, c=canvas: c.scan_dragto(e.x, e.y, gain=1))
+            canvas.bind("<MouseWheel>", lambda e: self._step_preview_zoom(1 if e.delta > 0 else -1))
+            canvas.bind("<Button-4>", lambda _e: self._step_preview_zoom(1))
+            canvas.bind("<Button-5>", lambda _e: self._step_preview_zoom(-1))
+
             self.notebook.add(frame, text=title)
-            self.tab_labels[key] = lbl
+            self.tab_canvases[key] = canvas
+            self._draw_preview_placeholder(
+                key,
+                "Belum ada pratinjau.\nJalankan MULAI pada tab 3. Peta & Grafik untuk melihat hasil.",
+            )
 
     # ------------------------------------------------------------------ UI State & Toggles
 
@@ -2352,31 +2379,114 @@ class OrbitDustNativeApp(tk.Tk):
             self.var_plot_seg.set(labels[0])
         self._render_selected_segment(plot_dir_name)
 
+    def _active_preview_key(self) -> str:
+        try:
+            idx = self.notebook.index(self.notebook.select())
+            return PLOT_TABS[idx][0]
+        except Exception:
+            return PLOT_TABS[0][0]
+
+    def _sync_zoom_label(self) -> None:
+        key = self._active_preview_key()
+        idx = self._zoom_idx.get(key, 3)
+        self.lbl_zoom_pct.configure(text=self._zoom_levels[idx][0])
+
+    def _draw_preview_placeholder(self, key: str, text: str) -> None:
+        canvas = self.tab_canvases[key]
+        canvas.delete("all")
+        canvas.configure(cursor="")
+        cw = max(canvas.winfo_width(), 420)
+        ch = max(canvas.winfo_height(), 320)
+        canvas.create_text(
+            cw // 2,
+            ch // 2,
+            text=text,
+            fill=self._pal["muted"],
+            font=self._fonts["base"],
+            justify="center",
+            tags="placeholder",
+        )
+
+    def _draw_preview_image(self, key: str) -> None:
+        orig = self._orig_photos.get(key)
+        canvas = self.tab_canvases[key]
+        if orig is None:
+            return
+        idx = self._zoom_idx.get(key, 3)
+        _, z_mul, z_div = self._zoom_levels[idx]
+        img = orig
+        if z_mul != 1:
+            img = img.zoom(z_mul, z_mul)
+        if z_div != 1:
+            img = img.subsample(z_div, z_div)
+        self._photo_refs[key] = img
+        canvas.delete("all")
+        canvas.configure(cursor="fleur")
+        iw, ih = img.width(), img.height()
+        cw = max(canvas.winfo_width(), iw)
+        ch = max(canvas.winfo_height(), ih)
+        cx = max(cw // 2, iw // 2 + 20)
+        cy = max(ch // 2, ih // 2 + 20)
+        canvas.create_image(cx, cy, image=img, anchor="center", tags="preview_img")
+        canvas.configure(scrollregion=(0, 0, max(cw, iw + 40), max(ch, ih + 40)))
+        canvas.xview_moveto(0.0)
+        canvas.yview_moveto(0.0)
+        self._sync_zoom_label()
+
+    def _step_preview_zoom(self, delta: int) -> None:
+        key = self._active_preview_key()
+        if key not in self._orig_photos:
+            return
+        cur = self._zoom_idx.get(key, 3)
+        nxt = max(0, min(len(self._zoom_levels) - 1, cur + delta))
+        if nxt != cur:
+            self._zoom_idx[key] = nxt
+            self._draw_preview_image(key)
+
+    def _reset_preview_zoom(self) -> None:
+        key = self._active_preview_key()
+        if key not in self._orig_photos:
+            return
+        self._zoom_idx[key] = self._fit_zoom_index(key)
+        self._draw_preview_image(key)
+
+    def _fit_zoom_index(self, key: str) -> int:
+        orig = self._orig_photos.get(key)
+        canvas = self.tab_canvases[key]
+        if orig is None:
+            return 3
+        cw = max(canvas.winfo_width() - 24, 520)
+        ch = max(canvas.winfo_height() - 24, 400)
+        ow, oh = max(orig.width(), 1), max(orig.height(), 1)
+        fit_ratio = min(cw / ow, ch / oh, 1.0)
+        best = 0
+        for i, (_, zm, zd) in enumerate(self._zoom_levels):
+            if (zm / zd) <= fit_ratio + 0.05:
+                best = i
+        return best
+
     def _render_selected_segment(self, plot_dir_name: str) -> None:
         preview_dir = runner.PLOT_DIR / plot_dir_name / ".preview"
         suffix = self._selected_segment_suffix()
         self._photo_refs.clear()
+        self._orig_photos.clear()
         for key, _title in PLOT_TABS:
-            lbl = self.tab_labels[key]
             file_stem = key if key == "dust_readings_3d_lines" else f"{key}{suffix}"
             png_path = preview_dir / f"{file_stem}.png"
             if png_path.is_file():
                 try:
-                    img = tk.PhotoImage(file=str(png_path))
-                    w = img.width()
-                    if w > 540:
-                        factor = max(1, round(w / 520))
-                        img = img.subsample(factor, factor)
-                    self._photo_refs[key] = img
-                    lbl.configure(image=img, text="")
+                    self._orig_photos[key] = tk.PhotoImage(file=str(png_path))
+                    self._zoom_idx[key] = self._fit_zoom_index(key)
+                    self._draw_preview_image(key)
                     continue
                 except tk.TclError:
                     pass
-            lbl.configure(
-                image="",
-                text=f"File {file_stem}.svg tersedia di data/plot/{plot_dir_name}.\n"
+            self._draw_preview_placeholder(
+                key,
+                f"File {file_stem}.svg tersedia di data/plot/{plot_dir_name}.\n"
                 "Klik Buka SVG atau jalankan MULAI untuk pratinjau.",
             )
+        self._sync_zoom_label()
 
     def _on_open_svg(self) -> None:
         plot_dir = self.var_plot_dir.get().strip()
