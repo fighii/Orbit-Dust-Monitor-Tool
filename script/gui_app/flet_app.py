@@ -46,6 +46,92 @@ WINDOW_CHOICES = (
     (10, "Per 10 menit"),
 )
 
+HELP_TOPICS: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "ard_device": (
+        "Bantuan: Perangkat & Koneksi",
+        [
+            ("Unit (Unit 01 - Unit 04)", "Nomor identitas alat sensor debu yang sedang dihubungkan ke komputer."),
+            ("Papan", "Jenis board Arduino yang digunakan pada alat (misalnya Arduino Uno atau Arduino Nano)."),
+            ("Port Terdeteksi & Segarkan", "Daftar port USB/COM Arduino yang ditemukan otomatis. Klik Segarkan setelah mencolok kabel USB."),
+            ("Port COM / USB", "Alamat port aktif untuk komunikasi dengan Arduino (contoh: COM3 di Windows atau /dev/ttyACM0 di Linux). Bisa diketik manual jika perlu."),
+            ("Persiapan Arduino CLI", "Memasang otomatis program kompilasi arduino-cli, paket board AVR, serta library RTClib dan SD (cukup dijalankan sekali)."),
+        ],
+    ),
+    "ard_cal": (
+        "Bantuan: Kalibrasi & Baseline Sensor",
+        [
+            ("Kondisi Ruangan Kalibrasi", "Perkiraan kebersihan udara tempat kalibrasi agar perhitungan titik nol sensor (Voc) lebih akurat."),
+            ("Tabel Kalibrasi", "Menampilkan sumber kalibrasi (Pengguna/Bawaan), nilai ADC, Voc (V), Tgl Kalibrasi (tanggal baseline diukur), dan Status Upload dari komputer ini."),
+            ("Pengaturan Lanjutan", "Mengatur lama pemanasan (warmup), sensitivitas sensor (ug/m3 per Volt), interval pencatatan (ms), atau menghapus kalibrasi pengguna."),
+            ("Kalibrasi / Upload Program / Monitor", "Kalibrasi mengukur baseline sensor; Upload Program mengisi firmware + kalibrasi ke unit; Monitor membaca data serial secara langsung."),
+        ],
+    ),
+    "ard_monitor": (
+        "Bantuan: Monitor Langsung (Serial)",
+        [
+            ("Angka Debu & Meter", "Pembacaan konsentrasi debu terbaru (ug/m3) langsung dari sensor melalui kabel USB."),
+            ("Tombol Bersihkan", "Mengosongkan tampilan tabel dan grafik sementara (tidak menghapus file di kartu SD)."),
+            ("Tabel Serial", "Menampilkan 40 data terakhir berisi detik, timestamp, nama unit, dan kadar debu."),
+        ],
+    ),
+    "ard_chart": (
+        "Bantuan: Grafik Langsung (Debu vs Waktu)",
+        [
+            ("Garis Grafik Real-time", "Memplot otomatis 60 pembacaan serial terakhir terhadap waktu secara langsung."),
+            ("Skala Sumbu Y Otomatis", "Batas awal 100 ug/m3 dan otomatis menyesuaikan naik/turun mengikuti data serial. Garis merah 450 (jenuh) menandakan batas atas sensor."),
+        ],
+    ),
+    "sd_source": (
+        "Bantuan: Sumber Kartu SD",
+        [
+            ("Drive Removable Terdeteksi", "Daftar kartu SD atau pembaca kartu yang otomatis terdeteksi komputer."),
+            ("Segarkan", "Memindai ulang drive removable setelah kartu SD baru dicolok."),
+            ("Pilih Folder", "Memilih folder berisi file CSV secara manual bila kartu SD tidak muncul otomatis."),
+        ],
+    ),
+    "sd_files": (
+        "Bantuan: File CSV Logger Ditemukan",
+        [
+            ("Daftar File CSV", "Menampilkan file rekaman logger yang valid (U1*.CSV s.d. U4*.CSV) beserta unit dan ukurannya."),
+            ("Salin ke data/csv_data", "Menyalin file ke komputer dengan aman tanpa menghapus isi kartu SD. File yang identik otomatis dilewati."),
+        ],
+    ),
+    "plot_source": (
+        "Bantuan: Sumber Data",
+        [
+            ("Workbook Excel (data/excel)", "Memilih file Excel gabungan 4 unit yang akan dipakai untuk membuat peta dan grafik."),
+            ("Pilih Sesi & Buat Excel dari CSV", "Memindai file CSV, menampilkan sesi yang beririsan waktu di 4 alat, lalu mengekspornya ke Excel (dilengkapi peringatan bila file sudah ada)."),
+            ("Pustaka Plot", "Status kesiapan pustaka pengolah Excel dan peta (openpyxl, matplotlib, numpy)."),
+        ],
+    ),
+    "plot_geo": (
+        "Bantuan: Posisi Area & Sensor (meter)",
+        [
+            ("Area X & Area Y", "Lebar dan panjang area pengujian dalam satuan meter."),
+            ("Sumber X & Sumber Y", "Koordinat pusat sumber debu di dalam area."),
+            ("Unit 01 - Unit 04 & Pakai", "Koordinat posisi tiap sensor. Hapus centang Pakai jika ada sensor yang tidak ingin dimasukkan ke perhitungan peta."),
+            ("Atur Posisi di Grid Interaktif", "Membuka jendela grid besar untuk menyeret posisi U1-U4 serta mengatur sumber debu berbentuk Titik atau Area."),
+            ("Opsi Lanjutan & Simpan Excel", "Mengatur Grid Cells, Core Radius, Decay k, dan menyimpan perubahan koordinat ke file Excel."),
+        ],
+    ),
+    "plot_opts": (
+        "Bantuan: Opsi Plot (Statistik & Interval)",
+        [
+            ("Metode Statistik", "Median (tahan lonjakan sesaat, disarankan), Mean (rata-rata paparan total/K3), atau Max (nilai puncak terburuk)."),
+            ("Interval Peta", "Keseluruhan data (1 set peta) atau Per 1 / 5 / 10 menit (beberapa segmen waktu dengan skala warna legend seragam)."),
+        ],
+    ),
+    "plot_preview": (
+        "Bantuan: Hasil Visualisasi",
+        [
+            ("Folder Plot & Segmen (< / >)", "Memilih folder hasil plot dan berpindah antar segmen waktu (muncul otomatis jika ada lebih dari 1 segmen pada Peta 2D/3D)."),
+            ("Peta Sebaran 2D / 3D & Grafik Waktu 3D", "Berpindah jenis tampilan hasil analisis."),
+            ("Toolbar Zoom Mengambang", "Tombol Zoom Out, Reset Zoom, dan Zoom In di sudut kanan-bawah gambar. Anda juga bisa scroll mouse dan klik-seret untuk menggeser."),
+            ("Buka SVG & Folder", "Membuka file gambar vektor resolusi tinggi atau folder penyimpanannya."),
+        ],
+    ),
+}
+
 # UI/UX Pro Max Swiss-Minimalist Industrial Palette (WCAG AA/AAA >= 4.5:1)
 PALETTES: dict[str, dict[str, str]] = {
     "light": {
@@ -272,8 +358,99 @@ class OrbitFletApp:
         self.page.theme_mode = ft.ThemeMode.DARK if self.theme_mode == "dark" else ft.ThemeMode.LIGHT
         self.page.bgcolor = self.pal["bg"]
 
-    def _card(self, title: str, icon: ft.IconData, body: ft.Control, *, expand: bool = False) -> ft.Container:
+    def _open_help_dialog(self, help_key: str) -> None:
+        topic = HELP_TOPICS.get(help_key)
+        if not topic:
+            return
+        title, items = topic
         p = self.pal
+        rows: list[ft.Control] = []
+        for term, desc in items:
+            rows.append(
+                ft.Container(
+                    bgcolor=p["header"],
+                    border=ft.Border.all(1, p["border"]),
+                    border_radius=ft.BorderRadius.all(8),
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+                    content=ft.Column(
+                        spacing=2,
+                        controls=[
+                            ft.Text(term, size=12, weight=ft.FontWeight.W_600, color=p["ink"]),
+                            ft.Text(desc, size=11, color=p["muted"]),
+                        ],
+                    ),
+                )
+            )
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=8,
+                        controls=[
+                            ft.Icon(ft.Icons.HELP_OUTLINE, color=p["accent"], size=20),
+                            ft.Text(title, size=15, weight=ft.FontWeight.BOLD, color=p["ink"]),
+                        ],
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE,
+                        icon_size=18,
+                        tooltip="Tutup",
+                        on_click=lambda _e: self.page.pop_dialog(),
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=520,
+                content=ft.Column(
+                    tight=True,
+                    spacing=8,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=rows,
+                ),
+            ),
+            actions=[
+                self._btn_primary("Tutup", ft.Icons.CLOSE, lambda _e: self.page.pop_dialog()),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+    def _card(
+        self,
+        title: str,
+        icon: ft.IconData,
+        body: ft.Control,
+        *,
+        expand: bool = False,
+        help_key: str | None = None,
+    ) -> ft.Container:
+        p = self.pal
+        header_controls: list[ft.Control] = [
+            ft.Row(
+                spacing=6,
+                controls=[
+                    ft.Icon(icon, size=16, color=p["accent"]),
+                    ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=p["ink"]),
+                ],
+            )
+        ]
+        if help_key and help_key in HELP_TOPICS:
+            header_controls.append(
+                ft.Container(
+                    width=24,
+                    height=24,
+                    bgcolor=p["header"],
+                    border=ft.Border.all(1, p["border"]),
+                    border_radius=ft.BorderRadius.all(12),
+                    alignment=ft.Alignment(0, 0),
+                    ink=True,
+                    tooltip=f"Bantuan: {title}",
+                    on_click=lambda _e, hk=help_key: self._open_help_dialog(hk),
+                    content=ft.Icon(ft.Icons.QUESTION_MARK, size=13, color=p["muted"]),
+                )
+            )
         return ft.Container(
             expand=expand,
             bgcolor=p["surface"],
@@ -285,11 +462,9 @@ class OrbitFletApp:
                 spacing=8,
                 controls=[
                     ft.Row(
-                        spacing=6,
-                        controls=[
-                            ft.Icon(icon, size=16, color=p["accent"]),
-                            ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=p["ink"]),
-                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=header_controls,
                     ),
                     ft.Divider(height=1, color=p["border"]),
                     body,
@@ -583,6 +758,7 @@ class OrbitFletApp:
                             ),
                         ],
                     ),
+                    help_key="ard_device",
                 ),
                 self._card(
                     "Kalibrasi & Baseline Sensor",
@@ -618,6 +794,7 @@ class OrbitFletApp:
                             ),
                         ],
                     ),
+                    help_key="ard_cal",
                 ),
                 ft.Row(
                     spacing=8,
@@ -674,6 +851,7 @@ class OrbitFletApp:
                         ],
                     ),
                     expand=True,
+                    help_key="ard_monitor",
                 ),
                 self._card(
                     "Grafik Langsung (Debu vs Waktu)",
@@ -687,6 +865,7 @@ class OrbitFletApp:
                         content=ft.Row([self.live_chart_img], expand=True),
                     ),
                     expand=True,
+                    help_key="ard_chart",
                 ),
             ],
         )
@@ -719,12 +898,14 @@ class OrbitFletApp:
                             self.lbl_sd_info,
                         ],
                     ),
+                    help_key="sd_source",
                 ),
                 self._card(
                     "File CSV Logger Ditemukan",
                     ft.Icons.LIST_ALT,
                     ft.Column([self.tbl_sd], scroll=ft.ScrollMode.AUTO, expand=True),
                     expand=True,
+                    help_key="sd_files",
                 ),
                 ft.Row(
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -789,6 +970,7 @@ class OrbitFletApp:
                             ),
                         ],
                     ),
+                    help_key="plot_source",
                 ),
                 self._card(
                     "Posisi Area & Sensor (meter)",
@@ -833,6 +1015,7 @@ class OrbitFletApp:
                             ),
                         ],
                     ),
+                    help_key="plot_geo",
                 ),
                 self._card(
                     "Opsi Plot (Statistik & Interval)",
@@ -844,6 +1027,7 @@ class OrbitFletApp:
                             self.lbl_stat_hint,
                         ],
                     ),
+                    help_key="plot_opts",
                 ),
                 self._btn_primary(
                     "MULAI: Buat Peta & Grafik",
@@ -942,6 +1126,7 @@ class OrbitFletApp:
                 ],
             ),
             expand=True,
+            help_key="plot_preview",
         )
 
         return ft.Row(expand=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, controls=[left_col, right_col])
