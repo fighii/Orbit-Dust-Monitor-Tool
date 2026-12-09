@@ -527,11 +527,12 @@ def write_spatial_svg(
     preview_path: Path | None = None,
     statistic: str = "median",
     window_label: str = "",
+    vmax: float | None = None,
 ) -> None:
     """2D heat map strictly limited to the site area, with contours and a colour bar."""
     x_grid, y_grid, field = _field_grid(geometry, model, min(400, grid_cells * 4))
-    vmax = float(field.max()) or 1.0
-    norm = Normalize(vmin=0.0, vmax=vmax)
+    scale_max = float(vmax) if (vmax is not None and math.isfinite(vmax) and vmax > 0) else (float(field.max()) or 1.0)
+    norm = Normalize(vmin=0.0, vmax=scale_max)
 
     aspect = geometry.area_y / geometry.area_x
     figure, axes = plt.subplots(figsize=(9.4, max(6.0, 6.2 * min(1.4, max(0.7, aspect)) + 1.9)),
@@ -542,7 +543,7 @@ def write_spatial_svg(
         cmap=DUST_CMAP, norm=norm, interpolation="bilinear", aspect="equal",
     )
     contours = axes.contour(
-        x_grid, y_grid, field, levels=np.linspace(0, vmax, 9)[1:-1],
+        x_grid, y_grid, field, levels=np.linspace(0, scale_max, 9)[1:-1],
         colors="white", linewidths=0.7, alpha=0.8,
     )
     axes.clabel(contours, fmt="%.0f", fontsize=7)
@@ -631,15 +632,16 @@ def write_spatial_surface_3d_svg(
     preview_path: Path | None = None,
     statistic: str = "median",
     window_label: str = "",
+    vmax: float | None = None,
 ) -> None:
     """3D surface limited to the site area, with stems to each sensor and the source."""
     if not 2 <= grid_cells <= MAX_GRID_CELLS:
         raise ValueError(f"Grid cells must be between 2 and {MAX_GRID_CELLS}")
     columns = min(120, max(grid_cells * 2, 60))
     x_grid, y_grid, field = _field_grid(geometry, model, columns)
-    vmax = float(field.max()) or 1.0
-    norm = Normalize(vmin=0.0, vmax=vmax)
-    z_top = vmax * 1.12
+    scale_max = float(vmax) if (vmax is not None and math.isfinite(vmax) and vmax > 0) else (float(field.max()) or 1.0)
+    norm = Normalize(vmin=0.0, vmax=scale_max)
+    z_top = scale_max * 1.12
 
     figure = plt.figure(figsize=(10.5, 7.6))
     axes = figure.add_subplot(111, projection="3d")
@@ -858,8 +860,7 @@ def generate_maps(
     output_directory.mkdir(parents=True, exist_ok=True)
 
     slices = slice_samples_by_window(samples, timestamps, window_minutes)
-    first_2d: Path | None = None
-    first_3d: Path | None = None
+    prepared: list[tuple[str, str, dict[str, float], dict[str, str], DecayModel]] = []
     for suffix, win_label, sub_samples in slices:
         if suffix == "":
             sub_values, sub_status, sub_model = overall_values, overall_status, overall_model
@@ -870,6 +871,21 @@ def generate_maps(
                 geometry, sub_values, sub_status,
                 exponent=decay_exponent, core_radius=core_radius, excluded=excluded,
             )
+        prepared.append((suffix, win_label, sub_values, sub_status, sub_model))
+
+    # Shared color/Z scale across all segments (and between 2D & 3D) for consistent visual comparison
+    cols_2d = min(400, grid_cells * 4)
+    cols_3d = min(120, max(grid_cells * 2, 60))
+    shared_vmax = 0.0
+    for _, _, sub_values, _, sub_model in prepared:
+        _, _, f2d = _field_grid(geometry, sub_model, cols_2d)
+        _, _, f3d = _field_grid(geometry, sub_model, cols_3d)
+        shared_vmax = max(shared_vmax, float(f2d.max()), float(f3d.max()), max(sub_values.values(), default=0.0))
+    shared_vmax = shared_vmax or 1.0
+
+    first_2d: Path | None = None
+    first_3d: Path | None = None
+    for suffix, win_label, sub_values, sub_status, sub_model in prepared:
         map_2d = output_directory / f"dust_map_2d{suffix}.svg"
         map_3d = output_directory / f"dust_map_3d{suffix}.svg"
         p_2d = (preview_directory / f"dust_map_2d{suffix}.png") if preview_directory is not None else None
@@ -877,10 +893,12 @@ def generate_maps(
         write_spatial_svg(
             map_2d, geometry, sub_model, sub_values, sub_status, excluded,
             grid_cells=grid_cells, preview_path=p_2d, statistic=statistic, window_label=win_label,
+            vmax=shared_vmax,
         )
         write_spatial_surface_3d_svg(
             map_3d, geometry, sub_model, sub_values, sub_status, excluded,
             grid_cells=grid_cells, preview_path=p_3d, statistic=statistic, window_label=win_label,
+            vmax=shared_vmax,
         )
         if first_2d is None:
             first_2d, first_3d = map_2d, map_3d
