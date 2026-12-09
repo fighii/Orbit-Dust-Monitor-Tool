@@ -1475,13 +1475,149 @@ class OrbitDustNativeApp(tk.Tk):
         self.refresh_all()
 
     def _on_build_excel(self) -> None:
-        self._set_busy(True, "Menggabungkan CSV dari data/csv_data ke Excel...")
+        self._set_busy(True, "Memindai tanggal & sesi beririsan di data/csv_data...")
 
         def worker() -> None:
-            res = runner.build_excel_from_csv(overwrite=False)
-            self.after(0, lambda: self._finish_build_excel(res))
+            res = runner.list_csv_sessions()
+            self.after(0, lambda: self._open_session_picker(res))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _open_session_picker(self, res: dict[str, Any]) -> None:
+        self._set_busy(False, "SIAP")
+        if not res.get("ok"):
+            err = res.get("error") or "Gagal memindai sesi CSV."
+            self.lbl_run_status.configure(text="Gagal memindai sesi CSV.", style="Err.TLabel")
+            messagebox.showerror("Tidak Bisa Menggabungkan CSV", err)
+            return
+
+        sessions = res.get("sessions") or []
+        if not sessions:
+            messagebox.showwarning("Tidak Ada Sesi", "Tidak ditemukan sesi beririsan di keempat alat.")
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Pilih Sesi Pengambilan Data (4 Alat)")
+        dlg.geometry("760x500")
+        dlg.minsize(640, 420)
+        dlg.configure(bg=self._bg)
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+
+        wrap = ttk.Frame(dlg, padding=10)
+        wrap.pack(fill="both", expand=True)
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(1, weight=1)
+        wrap.rowconfigure(3, weight=1)
+
+        skipped = res.get("skipped") or []
+        info_txt = f"Ditemukan {len(sessions)} sesi beririsan di 4 alat (dari {res.get('total_csvs', 0)} file CSV)."
+        if skipped:
+            info_txt += f" Dilewati non-logger: {len(skipped)} file."
+        ttk.Label(wrap, text=info_txt, style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        # Section 1: Overlapping dates & sessions
+        sec1 = ttk.LabelFrame(
+            wrap, text="1. Tanggal & Rentang Timestamp Beririsan (terbaru di atas)", style="Section.TLabelframe", padding=6
+        )
+        sec1.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        sec1.columnconfigure(0, weight=1)
+        sec1.rowconfigure(0, weight=1)
+
+        tree_sess = ttk.Treeview(sec1, columns=("idx", "date", "range", "dur"), show="headings", height=5)
+        for col, title, w in (
+            ("idx", "Sesi", 55),
+            ("date", "Tanggal Pengambilan", 155),
+            ("range", "Irisan Timestamp (4 Alat)", 260),
+            ("dur", "Durasi", 110),
+        ):
+            tree_sess.heading(col, text=title)
+            tree_sess.column(col, width=w, anchor="center" if col in ("idx", "dur") else "w")
+        sb1 = ttk.Scrollbar(sec1, orient="vertical", command=tree_sess.yview)
+        tree_sess.configure(yscrollcommand=sb1.set)
+        tree_sess.grid(row=0, column=0, sticky="nsew")
+        sb1.grid(row=0, column=1, sticky="ns")
+
+        for s in sessions:
+            tree_sess.insert(
+                "",
+                "end",
+                iid=str(s["index"]),
+                values=(f"#{s['index']}", s["date"], s["time_range"], f"{s['duration_s']} detik"),
+            )
+
+        # Section 2: Per-file timestamp breakdown for selected session
+        sec2 = ttk.LabelFrame(
+            wrap, text="2. Detail File CSV & Timestamp Beririsan pada Sesi Terpilih", style="Section.TLabelframe", padding=6
+        )
+        sec2.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        sec2.columnconfigure(0, weight=1)
+        sec2.rowconfigure(0, weight=1)
+
+        tree_files = ttk.Treeview(sec2, columns=("unit", "file", "fspan", "ospan"), show="headings", height=6)
+        for col, title, w in (
+            ("unit", "Unit", 70),
+            ("file", "Nama File CSV", 180),
+            ("fspan", "Timestamp Asli File", 220),
+            ("ospan", "Timestamp Beririsan", 220),
+        ):
+            tree_files.heading(col, text=title)
+            tree_files.column(col, width=w, anchor="center" if col == "unit" else "w")
+        sb2 = ttk.Scrollbar(sec2, orient="vertical", command=tree_files.yview)
+        tree_files.configure(yscrollcommand=sb2.set)
+        tree_files.grid(row=0, column=0, sticky="nsew")
+        sb2.grid(row=0, column=1, sticky="ns")
+
+        sessions_by_idx = {str(s["index"]): s for s in sessions}
+
+        def populate_files(_event=None) -> None:
+            sel = tree_sess.selection()
+            if not sel:
+                return
+            sess = sessions_by_idx.get(sel[0])
+            if not sess:
+                return
+            tree_files.delete(*tree_files.get_children())
+            for f in sess["files"]:
+                fspan = f"{f['start'][11:]} - {f['end'][11:]}" if f["start"][:10] == f["end"][:10] else f"{f['start']} - {f['end']}"
+                ospan = (
+                    f"{f['overlap_start'][11:]} - {f['overlap_end'][11:]}"
+                    if f["overlap_start"][:10] == f["overlap_end"][:10]
+                    else f"{f['overlap_start']} - {f['overlap_end']}"
+                )
+                tree_files.insert("", "end", values=(f["unit_id"], f["name"], fspan, ospan))
+
+        tree_sess.bind("<<TreeviewSelect>>", populate_files)
+        first_iid = str(sessions[0]["index"])
+        tree_sess.selection_set(first_iid)
+        tree_sess.focus(first_iid)
+        populate_files()
+
+        def run_export(chosen_index: int) -> None:
+            dlg.destroy()
+            label = "semua file CSV" if chosen_index == 0 else f"sesi #{chosen_index}"
+            self._set_busy(True, f"Menggabungkan {label} ke Excel...")
+
+            def worker() -> None:
+                build_res = runner.build_excel_from_csv(overwrite=False, session_index=chosen_index)
+                self.after(0, lambda: self._finish_build_excel(build_res))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_export_selected() -> None:
+            sel = tree_sess.selection()
+            idx = int(sel[0]) if sel else sessions[0]["index"]
+            run_export(idx)
+
+        btns = ttk.Frame(wrap)
+        btns.grid(row=4, column=0, sticky="ew")
+        btns.columnconfigure(0, weight=1)
+        ttk.Button(btns, text="Export Semua File", command=lambda: run_export(0)).grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(btns, text="Export Sesi Terpilih", style="Primary.TButton", command=on_export_selected).grid(
+            row=0, column=2, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Batal", command=dlg.destroy).grid(row=0, column=3)
 
     def _finish_build_excel(self, res: dict[str, Any]) -> None:
         self._last_log_text = (res.get("stdout") or "") + "\n" + (res.get("stderr") or "")

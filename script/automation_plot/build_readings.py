@@ -234,20 +234,16 @@ def _describe_session(session: Interval) -> str:
     return f"{_clock(session[0])} sampai {_clock(session[1], session[0])} ({seconds} detik)"
 
 
-def select_session_files(
-    csv_paths: list[Path], assume_yes: bool
-) -> tuple[list[Path], Interval | None]:
-    """Pick the newest recording period that all four units share, then confirm it.
-
-    Works even when the folder holds many old files: only files that overlap the
-    chosen period are used, and only that period is kept. Returns the files and
-    the time window (None = no filtering, i.e. the user chose to use every file).
-    """
+def discover_sessions(
+    csv_paths: list[Path],
+) -> tuple[list[FileSpan], list[Interval], list[Path]]:
+    """Scan CSVs and return (valid_spans, overlapping_sessions_newest_first, skipped_non_logger)."""
     spans: list[FileSpan] = []
+    skipped: list[Path] = []
     for path in csv_paths:
         found = scan_csv_file(path)
         if not found:
-            print(f"  Dilewati (bukan file logger debu): {path.name}")
+            skipped.append(path)
         spans.extend(found)
     by_unit = {unit_id: [s for s in spans if s.unit_id == unit_id] for unit_id in UNIT_IDS}
     missing = [unit_id for unit_id, items in by_unit.items() if not items]
@@ -278,17 +274,85 @@ def select_session_files(
             + "\n".join(lines)
             + "\nPeriksa apakah keempat alat menyala bersamaan dan jam alat sudah benar."
         )
+    return spans, sessions, skipped
 
-    def files_for(session: Interval) -> list[FileSpan]:
-        return sorted(
-            (s for s in spans if s.start <= session[1] and s.end >= session[0]),
-            key=lambda s: (s.unit_id, s.start),
+
+def files_for_session(spans: list[FileSpan], session: Interval) -> list[FileSpan]:
+    """Return FileSpans overlapping *session*, sorted by unit and start time."""
+    return sorted(
+        (s for s in spans if s.start <= session[1] and s.end >= session[0]),
+        key=lambda s: (s.unit_id, s.start),
+    )
+
+
+def describe_sessions_json(inputs: list[Path]) -> dict:
+    """Return structured session metadata (dates, overlap timestamps, per-file spans) for GUI."""
+    csv_paths = collect_csv_paths(inputs)
+    spans, sessions, skipped = discover_sessions(csv_paths)
+    items = []
+    for idx, session in enumerate(sessions, start=1):
+        start, end = session
+        date_label = (
+            f"{start:%Y-%m-%d}"
+            if start.date() == end.date()
+            else f"{start:%Y-%m-%d} .. {end:%Y-%m-%d}"
         )
+        chosen = files_for_session(spans, session)
+        items.append(
+            {
+                "index": idx,
+                "date": date_label,
+                "start": f"{start:%Y-%m-%d %H:%M:%S}",
+                "end": f"{end:%Y-%m-%d %H:%M:%S}",
+                "time_range": f"{_clock(start)} - {_clock(end, start)}",
+                "duration_s": int((end - start).total_seconds()) + 1,
+                "files": [
+                    {
+                        "unit_id": s.unit_id,
+                        "name": s.path.name,
+                        "start": f"{s.start:%Y-%m-%d %H:%M:%S}",
+                        "end": f"{s.end:%Y-%m-%d %H:%M:%S}",
+                        "overlap_start": f"{max(s.start, start):%Y-%m-%d %H:%M:%S}",
+                        "overlap_end": f"{min(s.end, end):%Y-%m-%d %H:%M:%S}",
+                    }
+                    for s in chosen
+                ],
+            }
+        )
+    return {
+        "sessions": items,
+        "skipped": [p.name for p in skipped],
+        "total_csvs": len(csv_paths),
+    }
+
+
+def select_session_files(
+    csv_paths: list[Path],
+    assume_yes: bool,
+    session_index: int | None = None,
+) -> tuple[list[Path], Interval | None]:
+    """Pick the newest recording period that all four units share, then confirm it.
+
+    Works even when the folder holds many old files: only files that overlap the
+    chosen period are used, and only that period is kept. Returns the files and
+    the time window (None = no filtering, i.e. the user chose to use every file).
+    """
+    spans, sessions, skipped = discover_sessions(csv_paths)
+    for path in skipped:
+        print(f"  Dilewati (bukan file logger debu): {path.name}")
+
+    if session_index is not None:
+        if session_index == 0:
+            return sorted({s.path for s in spans}), None
+        if not 1 <= session_index <= len(sessions):
+            raise ValueError(f"Nomor sesi tidak valid: {session_index} (tersedia 1..{len(sessions)})")
+        chosen = files_for_session(spans, sessions[session_index - 1])
+        return sorted({s.path for s in chosen}), sessions[session_index - 1]
 
     index = 0
     while True:
         session = sessions[index]
-        chosen = files_for(session)
+        chosen = files_for_session(spans, session)
         used = {s.path for s in chosen}
         print()
         print("Sesi pengukuran " + ("TERBARU" if index == 0 else f"nomor {index + 1}")
@@ -493,12 +557,13 @@ def build_workbook(
     new_copy: bool = False,
     select_latest: bool = True,
     assume_yes: bool = False,
+    session_index: int | None = None,
 ) -> Path:
     csv_paths = collect_csv_paths(inputs)
     window: Interval | None = None
     if select_latest:
         print(f"Ditemukan {len(csv_paths)} file CSV. Mencari sesi terbaru yang beririsan di 4 alat...")
-        csv_paths, window = select_session_files(csv_paths, assume_yes)
+        csv_paths, window = select_session_files(csv_paths, assume_yes, session_index=session_index)
     collected: dict[str, dict[datetime, list[float]]] = {
         unit_id: defaultdict(list) for unit_id in UNIT_IDS
     }
@@ -600,6 +665,12 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="do not ask for confirmation of the auto-picked session",
     )
+    parser.add_argument(
+        "--session-index",
+        type=int,
+        default=None,
+        help="pick a specific overlapping session by 1-based index (newest=1, 0=all logger files)",
+    )
     arguments = parser.parse_args(argv)
 
     inputs = arguments.inputs
@@ -614,6 +685,7 @@ def main(argv: list[str] | None = None) -> None:
         new_copy=arguments.new_copy,
         select_latest=not arguments.all_files,
         assume_yes=arguments.yes,
+        session_index=arguments.session_index,
     )
     print(f"Workbook saved to {output_path}")
     print("Next: fill the yellow cells on the Sensors and Area sheets, then run main.py.")

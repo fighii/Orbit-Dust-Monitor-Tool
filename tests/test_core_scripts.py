@@ -125,6 +125,17 @@ class TestAutomationPlotCore(unittest.TestCase):
             self.assertNotIn(junk, chosen)
             self.assertEqual(len(chosen), 4)
 
+            meta = build_readings.describe_sessions_json([base])
+            self.assertEqual(len(meta["sessions"]), 1)
+            self.assertEqual(meta["sessions"][0]["date"], "2026-12-09")
+            self.assertEqual(meta["sessions"][0]["duration_s"], 10)
+            self.assertEqual(len(meta["sessions"][0]["files"]), 4)
+            self.assertEqual(meta["skipped"], ["notes.csv"])
+
+            chosen_1, win_1 = build_readings.select_session_files(paths, assume_yes=True, session_index=1)
+            self.assertEqual(len(chosen_1), 4)
+            self.assertIsNotNone(win_1)
+
     def test_main_rejects_boolean_excel_values_and_generates_previews(self) -> None:
         from openpyxl import Workbook
         import main as plot_main

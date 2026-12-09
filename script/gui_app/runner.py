@@ -408,7 +408,47 @@ def save_excel_geometry(workbook_name: str, payload: dict[str, Any]) -> dict[str
     return {"ok": True, "workbook": wb_path.name, "area": area, "sensors": sensors}
 
 
-def build_excel_from_csv(overwrite: bool = False) -> dict[str, Any]:
+def list_csv_sessions() -> dict[str, Any]:
+    """Discover all overlapping 4-unit recording sessions in data/csv_data/."""
+    py = find_venv_python()
+    if py is None or not check_venv_ready():
+        return {
+            "ok": False,
+            "sessions": [],
+            "skipped": [],
+            "error": "Environment Python belum siap. Jalankan Siapkan Pustaka terlebih dahulu.",
+        }
+    if not CSV_DIR.is_dir():
+        return {"ok": False, "sessions": [], "skipped": [], "error": f"Folder CSV tidak ditemukan: {CSV_DIR}"}
+
+    inline = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import build_readings as br\n"
+        "try:\n"
+        "    data = br.describe_sessions_json([Path(sys.argv[2])])\n"
+        "    print(json.dumps({'ok': True, **data}))\n"
+        "except Exception as exc:\n"
+        "    print(json.dumps({'ok': False, 'sessions': [], 'skipped': [], 'error': str(exc)}))\n"
+    )
+    proc, err = _run_subprocess([str(py), "-c", inline, str(AUTOMATION_DIR), str(CSV_DIR)], timeout=60)
+    if err or proc is None:
+        return {"ok": False, "sessions": [], "skipped": [], "error": err or "Gagal memindai sesi CSV."}
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "sessions": [],
+            "skipped": [],
+            "error": (proc.stderr or proc.stdout).strip() or "Gagal memindai sesi CSV.",
+        }
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "sessions": [], "skipped": [], "error": f"Output sesi CSV tidak valid: {exc}"}
+
+
+def build_excel_from_csv(overwrite: bool = False, session_index: int | None = None) -> dict[str, Any]:
     """Run build_readings.py non-interactively to build an Excel workbook from CSVs."""
     py = find_venv_python()
     if py is None or not check_venv_ready():
@@ -429,6 +469,8 @@ def build_excel_from_csv(overwrite: bool = False) -> dict[str, Any]:
         "--yes",
         "--overwrite" if overwrite else "--new-copy",
     ]
+    if session_index is not None:
+        cmd.extend(["--session-index", str(int(session_index))])
     proc, err = _run_subprocess(cmd, cwd=ROOT_DIR, timeout=180)
     if err or proc is None:
         return {
