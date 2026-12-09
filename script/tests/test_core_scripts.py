@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 CAL_DIR = ROOT_DIR / "script" / "calibration_and_upload"
 PLOT_DIR = ROOT_DIR / "script" / "automation_plot"
 

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 GUI_APP_DIR = ROOT_DIR / "script" / "gui_app"
 if str(GUI_APP_DIR) not in sys.path:
     sys.path.insert(0, str(GUI_APP_DIR))
