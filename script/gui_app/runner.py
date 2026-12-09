@@ -558,11 +558,19 @@ def parse_main_output(stdout: str) -> dict[str, Any]:
     }
 
 
-def _default_plot_dir_name(workbook_path: Path) -> str:
+def _default_plot_dir_name(
+    workbook_path: Path,
+    statistic: str = "median",
+    window_minutes: int = 0,
+) -> str:
     stem = workbook_path.stem
-    if stem.startswith("dust_monitoring_"):
-        return "plot_" + stem[len("dust_monitoring_"):]
-    return f"plot_{stem}"
+    base = "plot_" + stem[len("dust_monitoring_"):] if stem.startswith("dust_monitoring_") else f"plot_{stem}"
+    parts = [base]
+    if statistic != "median":
+        parts.append(statistic)
+    if window_minutes > 0:
+        parts.append(f"{window_minutes}m")
+    return "_".join(parts)
 
 
 def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -595,22 +603,16 @@ def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -
             "summary": {},
         }
 
-    out_name = str(opts.get("output_dir_name") or _default_plot_dir_name(wb_path)).strip()
     try:
-        out_dir = safe_resolve_under(PLOT_DIR, out_name)
-    except ValueError as exc:
-        return {
-            "ok": False,
-            "returncode": -1,
-            "error": str(exc),
-            "stdout": "",
-            "stderr": str(exc),
-            "output_dir_name": "",
-            "svgs": [],
-            "summary": {},
-        }
-
-    try:
+        statistic = str(opts.get("statistic") or "median").strip().lower()
+        if statistic not in ("median", "mean", "max"):
+            raise ValueError("statistic harus median, mean, atau max.")
+        raw_win = opts.get("window_minutes", 0)
+        if isinstance(raw_win, bool):
+            raise ValueError("window_minutes harus berupa angka 0 atau positif.")
+        window_minutes = int(raw_win)
+        if window_minutes < 0:
+            raise ValueError("window_minutes harus 0 (semua data) atau lebih besar dari 0.")
         raw_grid = opts.get("grid_cells", 60)
         if isinstance(raw_grid, bool):
             raise ValueError("grid_cells harus berupa bilangan bulat antara 2 dan 200.")
@@ -634,7 +636,24 @@ def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -
             "error": str(exc),
             "stdout": "",
             "stderr": str(exc),
-            "output_dir_name": out_dir.name,
+            "output_dir_name": "",
+            "svgs": [],
+            "summary": {},
+        }
+
+    out_name = str(
+        opts.get("output_dir_name") or _default_plot_dir_name(wb_path, statistic, window_minutes)
+    ).strip()
+    try:
+        out_dir = safe_resolve_under(PLOT_DIR, out_name)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "error": str(exc),
+            "stdout": "",
+            "stderr": str(exc),
+            "output_dir_name": "",
             "svgs": [],
             "summary": {},
         }
@@ -667,6 +686,10 @@ def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -
         str(grid_cells),
         "--core-radius",
         str(core_radius),
+        "--statistic",
+        statistic,
+        "--window-minutes",
+        str(window_minutes),
     ]
     if decay_exponent is not None:
         cmd.extend(["--decay-exponent", str(decay_exponent)])

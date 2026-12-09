@@ -453,11 +453,18 @@ def _sensor_text(unit_id: str, value: float, state: str, excluded: bool) -> str:
     return f"{unit_id}: {text}"
 
 
-def _model_footnote(model: DecayModel, status: dict[str, str]) -> str:
+def _model_footnote(
+    model: DecayModel,
+    status: dict[str, str],
+    statistic: str = "median",
+    window_label: str = "",
+) -> str:
+    stat_label = {"median": "Median", "mean": "Mean", "max": "Maximum"}.get(statistic, statistic.capitalize())
+    win_part = f" Window: {window_label}." if window_label else ""
     text = (
         f"Model: IDW of C·r^k divided by r^k, k = {model.exponent:.2f} "
         f"({model.exponent_note}); core radius {model.core_radius:g} m. "
-        "Median of time-aligned readings."
+        f"{stat_label} of time-aligned readings.{win_part}"
     )
     notes = []
     if "saturated" in status.values():
@@ -500,6 +507,8 @@ def write_spatial_svg(
     *,
     grid_cells: int = 60,
     preview_path: Path | None = None,
+    statistic: str = "median",
+    window_label: str = "",
 ) -> None:
     """2D heat map strictly limited to the site area, with contours and a colour bar."""
     x_grid, y_grid, field = _field_grid(geometry, model, min(400, grid_cells * 4))
@@ -563,8 +572,15 @@ def write_spatial_svg(
         )
     colorbar = figure.colorbar(image, ax=axes, shrink=0.85, pad=0.02)
     colorbar.set_label(UNIT_LABEL)
-    axes.set_title("Indicative dust map – median readings", loc="left", fontsize=15, fontweight="bold", pad=12)
-    figure.text(0.02, 0.01, _model_footnote(model, status), fontsize=7.5, color="#475569", va="bottom")
+    title_suffix = f" ({window_label})" if window_label else ""
+    axes.set_title(
+        f"Indicative dust map – {statistic} readings{title_suffix}",
+        loc="left", fontsize=14, fontweight="bold", pad=12,
+    )
+    figure.text(
+        0.02, 0.01, _model_footnote(model, status, statistic=statistic, window_label=window_label),
+        fontsize=7.5, color="#475569", va="bottom",
+    )
     _save(figure, output_path, preview_path)
 
 
@@ -578,6 +594,8 @@ def write_spatial_surface_3d_svg(
     *,
     grid_cells: int = 35,
     preview_path: Path | None = None,
+    statistic: str = "median",
+    window_label: str = "",
 ) -> None:
     """3D surface limited to the site area, with stems to each sensor and the source."""
     if not 2 <= grid_cells <= MAX_GRID_CELLS:
@@ -640,9 +658,15 @@ def write_spatial_surface_3d_svg(
         axis.set_pane_color((0.97, 0.98, 0.99, 1.0))
     figure.colorbar(ScalarMappable(norm=norm, cmap=DUST_CMAP), ax=axes, shrink=0.6, pad=0.10,
                     fraction=0.035, label=UNIT_LABEL)
-    figure.suptitle("3D interpolated dust surface – median readings", x=0.03, y=0.965,
-                    ha="left", fontsize=15, fontweight="bold")
-    figure.text(0.03, 0.015, _model_footnote(model, status), fontsize=7.5, color="#475569", va="bottom")
+    title_suffix = f" ({window_label})" if window_label else ""
+    figure.suptitle(
+        f"3D interpolated dust surface – {statistic} readings{title_suffix}",
+        x=0.03, y=0.965, ha="left", fontsize=14, fontweight="bold",
+    )
+    figure.text(
+        0.03, 0.015, _model_footnote(model, status, statistic=statistic, window_label=window_label),
+        fontsize=7.5, color="#475569", va="bottom",
+    )
     _save(figure, output_path, preview_path)
 
 
@@ -721,6 +745,49 @@ def write_readings_3d_lines_svg(
     _save(figure, output_path, preview_path)
 
 
+def slice_samples_by_window(
+    samples: dict[str, list[float]],
+    timestamps: list[datetime] | None,
+    window_minutes: int,
+) -> list[tuple[str, str, dict[str, list[float]]]]:
+    """Split aligned samples into time windows of *window_minutes* (0 = full dataset).
+
+    Returns list of (file_suffix, display_label, sub_samples).
+    """
+    if window_minutes < 0:
+        raise ValueError("Window minutes must be 0 (all data) or a positive integer")
+    if window_minutes == 0:
+        return [("", "", samples)]
+
+    count = len(samples[UNIT_IDS[0]])
+    window_sec = window_minutes * 60
+    buckets: dict[int, list[int]] = {}
+    if timestamps is not None and len(timestamps) == count:
+        t0 = timestamps[0]
+        for idx, stamp in enumerate(timestamps):
+            bucket = int(max(0.0, (stamp - t0).total_seconds()) // window_sec)
+            buckets.setdefault(bucket, []).append(idx)
+    else:
+        for idx in range(count):
+            bucket = idx // window_sec
+            buckets.setdefault(bucket, []).append(idx)
+
+    slices: list[tuple[str, str, dict[str, list[float]]]] = []
+    for seq, bucket_idx in enumerate(sorted(buckets), start=1):
+        indices = buckets[bucket_idx]
+        sub = {unit_id: [samples[unit_id][i] for i in indices] for unit_id in UNIT_IDS}
+        if timestamps is not None and len(timestamps) == count:
+            t_start = timestamps[indices[0]]
+            t_end = timestamps[indices[-1]]
+            suffix = f"_{seq:02d}_{t_start:%H%M%S}_{t_end:%H%M%S}"
+            label = f"Segmen {seq:02d}: {t_start:%H:%M:%S}-{t_end:%H:%M:%S}"
+        else:
+            suffix = f"_{seq:02d}"
+            label = f"Segmen {seq:02d} ({window_minutes}m)"
+        slices.append((suffix, label, sub))
+    return slices
+
+
 def generate_maps(
     samples: dict[str, list[float]],
     geometry: SpatialGeometry,
@@ -732,31 +799,56 @@ def generate_maps(
     core_radius: float = 1.0,
     excluded: Sequence[str] = (),
     preview_directory: Path | None = None,
+    statistic: str = "median",
+    window_minutes: int = 0,
 ) -> tuple[Path, Path, Path, DecayModel, dict[str, str]]:
-    """Generate two spatial maps and a 3D time-series plot."""
+    """Generate spatial maps (full or per time window) and a 3D time-series plot."""
     if not 2 <= grid_cells <= MAX_GRID_CELLS:
         raise ValueError(f"Grid cells must be between 2 and {MAX_GRID_CELLS}")
-    median_values = aggregate_samples(samples, "median")
-    status = classify_units(samples)
-    model = build_model(geometry, median_values, status, exponent=decay_exponent,
-                        core_radius=core_radius, excluded=excluded)
+    if statistic not in {"median", "mean", "max"}:
+        raise ValueError("Statistic must be median, mean, or max")
+
+    overall_values = aggregate_samples(samples, statistic)
+    overall_status = classify_units(samples)
+    overall_model = build_model(
+        geometry, overall_values, overall_status,
+        exponent=decay_exponent, core_radius=core_radius, excluded=excluded,
+    )
     output_directory.mkdir(parents=True, exist_ok=True)
-    map_2d = output_directory / "dust_map_2d.svg"
-    map_3d = output_directory / "dust_map_3d.svg"
+
+    slices = slice_samples_by_window(samples, timestamps, window_minutes)
+    first_2d: Path | None = None
+    first_3d: Path | None = None
+    for suffix, win_label, sub_samples in slices:
+        if suffix == "":
+            sub_values, sub_status, sub_model = overall_values, overall_status, overall_model
+        else:
+            sub_values = aggregate_samples(sub_samples, statistic)
+            sub_status = classify_units(sub_samples)
+            sub_model = build_model(
+                geometry, sub_values, sub_status,
+                exponent=decay_exponent, core_radius=core_radius, excluded=excluded,
+            )
+        map_2d = output_directory / f"dust_map_2d{suffix}.svg"
+        map_3d = output_directory / f"dust_map_3d{suffix}.svg"
+        p_2d = (preview_directory / f"dust_map_2d{suffix}.png") if preview_directory is not None else None
+        p_3d = (preview_directory / f"dust_map_3d{suffix}.png") if preview_directory is not None else None
+        write_spatial_svg(
+            map_2d, geometry, sub_model, sub_values, sub_status, excluded,
+            grid_cells=grid_cells, preview_path=p_2d, statistic=statistic, window_label=win_label,
+        )
+        write_spatial_surface_3d_svg(
+            map_3d, geometry, sub_model, sub_values, sub_status, excluded,
+            grid_cells=grid_cells, preview_path=p_3d, statistic=statistic, window_label=win_label,
+        )
+        if first_2d is None:
+            first_2d, first_3d = map_2d, map_3d
+
     time_series_3d = output_directory / "dust_readings_3d_lines.svg"
-    p_2d = (preview_directory / "dust_map_2d.png") if preview_directory is not None else None
-    p_3d = (preview_directory / "dust_map_3d.png") if preview_directory is not None else None
     p_ts = (preview_directory / "dust_readings_3d_lines.png") if preview_directory is not None else None
-    write_spatial_svg(
-        map_2d, geometry, model, median_values, status, excluded,
-        grid_cells=grid_cells, preview_path=p_2d,
-    )
-    write_spatial_surface_3d_svg(
-        map_3d, geometry, model, median_values, status, excluded,
-        grid_cells=grid_cells, preview_path=p_3d,
-    )
-    write_readings_3d_lines_svg(time_series_3d, samples, status, timestamps, preview_path=p_ts)
-    return map_2d, map_3d, time_series_3d, model, status
+    write_readings_3d_lines_svg(time_series_3d, samples, overall_status, timestamps, preview_path=p_ts)
+    assert first_2d is not None and first_3d is not None
+    return first_2d, first_3d, time_series_3d, overall_model, overall_status
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -777,11 +869,17 @@ def main(argv: list[str] | None = None) -> None:
                         help="softening radius in m around the source that keeps the peak finite (default: 1.0)")
     parser.add_argument("--exclude-units", nargs="*", default=[], metavar="UNIT",
                         help='units left out of the spatial model, e.g. --exclude-units "Unit 04"')
+    parser.add_argument("--statistic", choices=("median", "mean", "max"), default="median",
+                        help="per-unit summary statistic for spatial maps (default: median)")
+    parser.add_argument("--window-minutes", type=int, default=0,
+                        help="split spatial maps into N-minute intervals (0 = entire dataset, e.g. 1, 5, 10)")
     parser.add_argument("--preview-dir", type=Path,
                         help="optional directory to also save PNG previews from the same figures")
     arguments = parser.parse_args(argv)
     if not 2 <= arguments.grid_cells <= MAX_GRID_CELLS:
         parser.error(f"--grid-cells must be between 2 and {MAX_GRID_CELLS}")
+    if arguments.window_minutes < 0:
+        parser.error("--window-minutes must be 0 or a positive integer")
     unknown = [unit for unit in arguments.exclude_units if unit not in UNIT_IDS]
     if unknown:
         parser.error(f"Unknown unit(s) in --exclude-units: {', '.join(unknown)}")
@@ -834,10 +932,12 @@ def main(argv: list[str] | None = None) -> None:
         grid_cells=arguments.grid_cells, decay_exponent=arguments.decay_exponent,
         core_radius=arguments.core_radius, excluded=arguments.exclude_units,
         preview_directory=arguments.preview_dir.expanduser() if arguments.preview_dir else None,
+        statistic=arguments.statistic,
+        window_minutes=arguments.window_minutes,
     )
 
-    print("Representative values (median, ug/m3):")
-    for unit_id, value in aggregate_samples(samples, "median").items():
+    print(f"Representative values ({arguments.statistic}, ug/m3):")
+    for unit_id, value in aggregate_samples(samples, arguments.statistic).items():
         flag = {"saturated": "  <- sensor saturated, true value is higher",
                 "no signal": "  <- constant 0, check this sensor"}.get(status[unit_id], "")
         print(f"  {unit_id}: {value:.1f}{flag}")
@@ -849,8 +949,15 @@ def main(argv: list[str] | None = None) -> None:
     outside = [u for u in UNIT_IDS if not _inside(geometry, geometry.sensor_positions[u])]
     if outside:
         print(f"  NOTE: {', '.join(outside)} lie outside the area; used in the model but not drawn.")
-    print(f"2D map saved to {map_2d}")
-    print(f"3D map saved to {map_3d}")
+    if arguments.window_minutes > 0:
+        slices = slice_samples_by_window(samples, timestamps, arguments.window_minutes)
+        print(f"Generated {len(slices)} time-window map pair(s) (every {arguments.window_minutes} minute(s)):")
+        for suffix, _, _ in slices:
+            print(f"2D map saved to {output_directory / f'dust_map_2d{suffix}.svg'}")
+            print(f"3D map saved to {output_directory / f'dust_map_3d{suffix}.svg'}")
+    else:
+        print(f"2D map saved to {map_2d}")
+        print(f"3D map saved to {map_3d}")
     print(f"3D time-series plot saved to {time_series_3d}")
 
 

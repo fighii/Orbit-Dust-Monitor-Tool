@@ -256,8 +256,32 @@ def step_plot() -> bool:
             break
         ui.warn("Hanya boleh angka 1 sampai 4.")
 
+    print()
+    stat_opts = [
+        ("median  " + ui.paint("(disarankan)", "green"), "nilai tengah - tahan lonjakan sesaat / outlier"),
+        ("mean (rata-rata)", "cocok untuk analisis paparan total / K3 (TWA)"),
+        ("max (puncak)", "menampilkan skenario terburuk saat puncak debu"),
+    ]
+    stat_idx = ui.choose("Pilih metode statistik peta kontur", stat_opts, default=1)
+    statistic = ("median", "mean", "max")[stat_idx]
+
+    print()
+    win_opts = [
+        ("Keseluruhan data", "1 set peta kontur 2D & permukaan 3D dari seluruh sesi"),
+        ("Per 1 menit", "membuat peta kontur terpisah untuk setiap segmen 1 menit"),
+        ("Per 5 menit", "membuat peta kontur terpisah untuk setiap segmen 5 menit"),
+        ("Per 10 menit", "membuat peta kontur terpisah untuk setiap segmen 10 menit"),
+    ]
+    win_idx = ui.choose("Pilih interval waktu pembuatan peta", win_opts, default=1)
+    window_minutes = (0, 1, 5, 10)[win_idx]
+
     stem = wb.stem.replace("dust_monitoring_", "")
-    out_dir = PLOT_DIR / f"plot_{stem}"
+    suffix_parts = [f"plot_{stem}"]
+    if statistic != "median":
+        suffix_parts.append(statistic)
+    if window_minutes > 0:
+        suffix_parts.append(f"{window_minutes}m")
+    out_dir = PLOT_DIR / "_".join(suffix_parts)
     print()
     ui.info("Membuat peta 2D, permukaan 3D, dan grafik waktu 3D...")
     cmd = [
@@ -265,6 +289,8 @@ def step_plot() -> bool:
         "--workbook", str(wb),
         "--coordinates", "excel",
         "--output-dir", str(out_dir),
+        "--statistic", statistic,
+        "--window-minutes", str(window_minutes),
         *exclude_args,
     ]
     if subprocess.call(cmd) != 0:
@@ -272,18 +298,20 @@ def step_plot() -> bool:
         ui.pause()
         return False
 
+    svgs = sorted(p.name for p in out_dir.glob("*.svg"))
     print()
     print(ui.box([
         f"Folder hasil: {ui.paint(str(out_dir), 'green', bold=True)}",
-        "  - dust_map_2d.svg            : peta 2D berkontur",
-        "  - dust_map_3d.svg            : permukaan 3D",
+        f"Total file SVG dihasilkan: {len(svgs)} file ({statistic}, "
+        + (f"per {window_minutes} menit)" if window_minutes > 0 else "keseluruhan data)"),
+        "  - dust_map_2d*.svg           : peta 2D berkontur",
+        "  - dust_map_3d*.svg           : permukaan 3D",
         "  - dust_readings_3d_lines.svg : grafik 3D terhadap waktu",
         "Tanda '>=' pada plot = sensor jenuh (nilai asli lebih tinggi).",
     ], "Plot selesai", "green"))
     print()
-    if ui.confirm("Buka ketiga file hasil plot sekarang?"):
-        for fname in ("dust_map_2d.svg", "dust_map_3d.svg", "dust_readings_3d_lines.svg"):
-            open_path(out_dir / fname)
+    if ui.confirm("Buka folder hasil plot sekarang?"):
+        open_path(out_dir)
     ui.pause()
     return True
 

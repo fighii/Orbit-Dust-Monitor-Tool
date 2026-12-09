@@ -151,6 +151,14 @@ class TestRunMainScriptValidation(unittest.TestCase):
                 self.assertFalse(res_bad_decay["ok"])
                 self.assertIn("decay_exponent", res_bad_decay["error"])
 
+                res_bad_stat = runner.run_main_script("valid.xlsx", {"statistic": "invalid"})
+                self.assertFalse(res_bad_stat["ok"])
+                self.assertIn("statistic", res_bad_stat["error"])
+
+                res_bad_win = runner.run_main_script("valid.xlsx", {"window_minutes": -5})
+                self.assertFalse(res_bad_win["ok"])
+                self.assertIn("window_minutes", res_bad_win["error"])
+
     def test_normalize_geometry_rejects_duplicate_sensor_coords(self) -> None:
         payload = {
             "area": {"Area_X_m": 10, "Area_Y_m": 10, "Dust_Source_X_m": 5, "Dust_Source_Y_m": 5},

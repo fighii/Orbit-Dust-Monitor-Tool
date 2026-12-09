@@ -32,6 +32,17 @@ PLOT_TABS = (
     ("dust_map_3d", "Permukaan 3D"),
     ("dust_readings_3d_lines", "Grafik Waktu 3D"),
 )
+STAT_CHOICES = (
+    ("median", "Median (nilai tengah)", "Disarankan: tahan terhadap lonjakan sesaat / outlier sensor."),
+    ("mean", "Mean (rata-rata)", "Cocok untuk menghitung paparan total debu / standar K3 (TWA)."),
+    ("max", "Max (puncak)", "Menampilkan skenario terburuk saat puncak penyemprotan debu."),
+)
+WINDOW_CHOICES = (
+    (0, "Keseluruhan data (1 set peta)"),
+    (1, "Per 1 menit"),
+    (5, "Per 5 menit"),
+    (10, "Per 10 menit"),
+)
 
 # Theme palettes (both meet WCAG AA/AAA contrast >= 4.5:1)
 THEMES: dict[str, dict[str, str]] = {
@@ -154,6 +165,7 @@ class OrbitDustNativeApp(tk.Tk):
         self._sd_files: list[dict[str, Any]] = []
         self._workbooks: list[dict[str, Any]] = []
         self._plot_dirs: list[dict[str, Any]] = []
+        self._plot_segments: list[tuple[str, str]] = []  # (suffix, label)
         self._last_log_text = "Belum ada aktivitas pada sesi ini."
         self._tab_frames: list[tk.Frame] = []
 
@@ -664,10 +676,42 @@ class OrbitDustNativeApp(tk.Tk):
             ttk.Label(cell, text=lbl, style="Muted.TLabel").grid(row=0, column=0, sticky="w")
             ttk.Entry(cell, textvariable=var).grid(row=1, column=0, sticky="ew")
 
+        # Plot statistic & time-window selector (with explanation)
+        opt_box = ttk.LabelFrame(left_col, text="Opsi Plot (Statistik & Interval)", style="Section.TLabelframe", padding=(8, 6))
+        opt_box.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        opt_box.columnconfigure((0, 1), weight=1)
+
+        ttk.Label(opt_box, text="Metode statistik", style="Muted.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ttk.Label(opt_box, text="Interval pembuatan peta", style="Muted.TLabel").grid(row=0, column=1, sticky="w")
+
+        self.var_stat_choice = tk.StringVar(value=STAT_CHOICES[0][1])
+        self.cmb_stat = ttk.Combobox(
+            opt_box,
+            textvariable=self.var_stat_choice,
+            values=[lbl for _, lbl, _ in STAT_CHOICES],
+            state="readonly",
+        )
+        self.cmb_stat.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(2, 3))
+        self.cmb_stat.bind("<<ComboboxSelected>>", lambda _e: self._update_stat_hint())
+
+        self.var_win_choice = tk.StringVar(value=WINDOW_CHOICES[0][1])
+        self.cmb_win = ttk.Combobox(
+            opt_box,
+            textvariable=self.var_win_choice,
+            values=[lbl for _, lbl in WINDOW_CHOICES],
+            state="readonly",
+        )
+        self.cmb_win.grid(row=1, column=1, sticky="ew", pady=(2, 3))
+
+        self.lbl_stat_hint = ttk.Label(
+            opt_box, text=STAT_CHOICES[0][2], style="Muted.TLabel", wraplength=425
+        )
+        self.lbl_stat_hint.grid(row=2, column=0, columnspan=2, sticky="w")
+
         self.btn_run_plot = ttk.Button(
             left_col, text="MULAI: Buat Peta & Grafik", style="Primary.TButton", command=self._on_run_main
         )
-        self.btn_run_plot.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self.btn_run_plot.grid(row=3, column=0, sticky="ew", pady=(2, 0))
 
         # Right column inside Tab 3 ONLY: Plot Visualization Viewer
         viewer_col = ttk.Frame(parent)
@@ -725,14 +769,19 @@ class OrbitDustNativeApp(tk.Tk):
         self.cmb_plot_dir.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.cmb_plot_dir.bind("<<ComboboxSelected>>", lambda _e: self._on_plot_dir_changed())
 
-        ttk.Button(hdr, text="Buka SVG", command=self._on_open_svg).grid(row=0, column=1, padx=(0, 4))
+        self.var_plot_seg = tk.StringVar()
+        self.cmb_plot_seg = ttk.Combobox(hdr, textvariable=self.var_plot_seg, state="readonly", width=22)
+        self.cmb_plot_seg.grid(row=0, column=1, padx=(0, 6))
+        self.cmb_plot_seg.bind("<<ComboboxSelected>>", lambda _e: self._on_plot_seg_changed())
+
+        ttk.Button(hdr, text="Buka SVG", command=self._on_open_svg).grid(row=0, column=2, padx=(0, 4))
         ttk.Button(
             hdr,
             text="Buka Folder",
             command=lambda: open_in_os(
                 runner.PLOT_DIR / self.var_plot_dir.get() if self.var_plot_dir.get() else runner.PLOT_DIR
             ),
-        ).grid(row=0, column=2)
+        ).grid(row=0, column=3)
 
         self.notebook = ttk.Notebook(box)
         self.notebook.grid(row=1, column=0, sticky="nsew")
@@ -832,7 +881,16 @@ class OrbitDustNativeApp(tk.Tk):
             btn.configure(state=state)
         if not self._monitoring:
             self.btn_ard_monitor.configure(state=state)
-        for cmb in (self.cmb_workbook, self.cmb_plot_dir, self.cmb_ard_unit, self.cmb_ard_board, self.cmb_ard_room):
+        for cmb in (
+            self.cmb_workbook,
+            self.cmb_plot_dir,
+            self.cmb_plot_seg,
+            self.cmb_stat,
+            self.cmb_win,
+            self.cmb_ard_unit,
+            self.cmb_ard_board,
+            self.cmb_ard_room,
+        ):
             cmb.configure(state=cmb_state)
 
         self.btn_cancel.configure(state="normal" if (busy and cancellable) else "disabled")
@@ -1659,6 +1717,27 @@ class OrbitDustNativeApp(tk.Tk):
         self._set_busy(False, "Koordinat tersimpan ke Excel.", progress_done=True)
         self.lbl_step2_info.configure(text="Tersimpan ke Excel.", style="Ok.TLabel")
 
+    def _selected_statistic(self) -> str:
+        chosen = self.var_stat_choice.get()
+        for key, lbl, _ in STAT_CHOICES:
+            if lbl == chosen:
+                return key
+        return "median"
+
+    def _selected_window_minutes(self) -> int:
+        chosen = self.var_win_choice.get()
+        for mins, lbl in WINDOW_CHOICES:
+            if lbl == chosen:
+                return mins
+        return 0
+
+    def _update_stat_hint(self) -> None:
+        chosen = self.var_stat_choice.get()
+        for _, lbl, desc in STAT_CHOICES:
+            if lbl == chosen:
+                self.lbl_stat_hint.configure(text=desc)
+                return
+
     def _on_run_main(self) -> None:
         wb = self.var_workbook.get().strip()
         if not wb:
@@ -1678,14 +1757,19 @@ class OrbitDustNativeApp(tk.Tk):
             messagebox.showerror("Opsi Lanjutan Tidak Valid", "Periksa angka pada opsi lanjutan.")
             return
 
+        stat = self._selected_statistic()
+        win_m = self._selected_window_minutes()
         opts = {
             "grid_cells": grid_cells,
             "core_radius": core_radius,
             "decay_exponent": decay_exp,
             "exclude_units": [u for u, v in self.include_vars.items() if not v.get()],
+            "statistic": stat,
+            "window_minutes": win_m,
             "generate_previews": True,
         }
-        self._set_busy(True, "Menyimpan koordinat & membuat peta sebaran debu...")
+        win_txt = f"per {win_m} menit" if win_m > 0 else "keseluruhan data"
+        self._set_busy(True, f"Menyimpan koordinat & membuat peta ({stat}, {win_txt})...")
 
         def worker() -> None:
             save_res = runner.save_excel_geometry(wb, payload)
@@ -1726,12 +1810,55 @@ class OrbitDustNativeApp(tk.Tk):
         if name:
             self._load_preview_images(name)
 
+    def _on_plot_seg_changed(self) -> None:
+        name = self.var_plot_dir.get().strip()
+        if name:
+            self._render_selected_segment(name)
+
+    def _discover_plot_segments(self, plot_dir_name: str) -> list[tuple[str, str]]:
+        """Find single ('') or windowed ('_01_HHMMSS_HHMMSS', ...) map suffixes in a plot dir."""
+        folder = runner.PLOT_DIR / plot_dir_name
+        if not folder.is_dir():
+            return [("", "Keseluruhan")]
+        svgs = sorted(p.stem for p in folder.glob("dust_map_2d*.svg"))
+        segments: list[tuple[str, str]] = []
+        for stem in svgs:
+            suffix = stem[len("dust_map_2d"):]
+            if not suffix:
+                segments.append(("", "Keseluruhan"))
+            else:
+                parts = suffix.lstrip("_").split("_")
+                if len(parts) == 3 and len(parts[1]) == 6 and len(parts[2]) == 6:
+                    t1 = f"{parts[1][:2]}:{parts[1][2:4]}:{parts[1][4:]}"
+                    t2 = f"{parts[2][:2]}:{parts[2][2:4]}:{parts[2][4:]}"
+                    segments.append((suffix, f"Segmen {parts[0]} ({t1}-{t2})"))
+                else:
+                    segments.append((suffix, f"Segmen {suffix.lstrip('_')}"))
+        return segments or [("", "Keseluruhan")]
+
+    def _selected_segment_suffix(self) -> str:
+        chosen = self.var_plot_seg.get()
+        for suffix, label in self._plot_segments:
+            if label == chosen:
+                return suffix
+        return self._plot_segments[0][0] if self._plot_segments else ""
+
     def _load_preview_images(self, plot_dir_name: str) -> None:
+        self._plot_segments = self._discover_plot_segments(plot_dir_name)
+        labels = [lbl for _, lbl in self._plot_segments]
+        self.cmb_plot_seg.configure(values=labels)
+        if labels:
+            self.var_plot_seg.set(labels[0])
+        self._render_selected_segment(plot_dir_name)
+
+    def _render_selected_segment(self, plot_dir_name: str) -> None:
         preview_dir = runner.PLOT_DIR / plot_dir_name / ".preview"
+        suffix = self._selected_segment_suffix()
         self._photo_refs.clear()
         for key, _title in PLOT_TABS:
             lbl = self.tab_labels[key]
-            png_path = preview_dir / f"{key}.png"
+            file_stem = key if key == "dust_readings_3d_lines" else f"{key}{suffix}"
+            png_path = preview_dir / f"{file_stem}.png"
             if png_path.is_file():
                 try:
                     img = tk.PhotoImage(file=str(png_path))
@@ -1746,7 +1873,7 @@ class OrbitDustNativeApp(tk.Tk):
                     pass
             lbl.configure(
                 image="",
-                text=f"File {key}.svg tersedia di data/plot/{plot_dir_name}.\n"
+                text=f"File {file_stem}.svg tersedia di data/plot/{plot_dir_name}.\n"
                 "Klik Buka SVG atau jalankan MULAI untuk pratinjau.",
             )
 
@@ -1756,7 +1883,8 @@ class OrbitDustNativeApp(tk.Tk):
             return
         idx = self.notebook.index(self.notebook.select())
         key = PLOT_TABS[idx][0]
-        svg_path = runner.PLOT_DIR / plot_dir / f"{key}.svg"
+        suffix = "" if key == "dust_readings_3d_lines" else self._selected_segment_suffix()
+        svg_path = runner.PLOT_DIR / plot_dir / f"{key}{suffix}.svg"
         if svg_path.is_file():
             open_in_os(svg_path)
         else:

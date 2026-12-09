@@ -170,6 +170,34 @@ class TestAutomationPlotCore(unittest.TestCase):
                 self.assertTrue((out_dir / f"{stem}.svg").is_file())
                 self.assertTrue((prev_dir / f"{stem}.png").is_file())
 
+            # Multi-window (per 1 minute) generates one 2D+3D pair per minute slice
+            from datetime import datetime, timedelta
+
+            t0 = datetime(2026, 12, 9, 13, 0, 0)
+            ts_150 = [t0 + timedelta(seconds=s) for s in range(150)]  # 2.5 min => 3 slices
+            samples_150 = {
+                "Unit 01": [100.0 + (s % 5) for s in range(150)],
+                "Unit 02": [60.0 for _ in range(150)],
+                "Unit 03": [30.0 for _ in range(150)],
+                "Unit 04": [20.0 for _ in range(150)],
+            }
+            win_out = base / "out_1m"
+            win_prev = win_out / ".preview"
+            plot_main.generate_maps(
+                samples_150,
+                geom,
+                win_out,
+                timestamps=ts_150,
+                grid_cells=8,
+                preview_directory=win_prev,
+                statistic="mean",
+                window_minutes=1,
+            )
+            self.assertEqual(len(list(win_out.glob("dust_map_2d_*.svg"))), 3)
+            self.assertEqual(len(list(win_out.glob("dust_map_3d_*.svg"))), 3)
+            self.assertEqual(len(list(win_prev.glob("dust_map_2d_*.png"))), 3)
+            self.assertTrue((win_out / "dust_readings_3d_lines.svg").is_file())
+
             # cek_koordinat handles missing Monitor_ID / Parameter headers without KeyError
             import cek_koordinat
 
