@@ -73,4 +73,5 @@ jobs:
         with:
           name: OrbitDustMonitor-Windows-Offline-Bundle
           path: release/Orbit-Dust-Monitor-Tool-1.0-Windows
+          include-hidden-files: true
           if-no-files-found: error
