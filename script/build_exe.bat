@@ -36,6 +36,7 @@ echo Mengompilasi OrbitDustApp.exe (Flet Desktop, 100%% Portabel)...
 "%BUILD_VENV%\Scripts\flet.exe" pack "%~dp0gui_app\flet_app.py" ^
     -y ^
     --name OrbitDustApp ^
+    --icon "%~dp0gui_app\assets\icon.ico" ^
     --product-name "Orbit Dust Monitor Tool" ^
     --file-description "Orbit Dust Monitor Desktop GUI" ^
     --hidden-import orbit_dust_tool ^

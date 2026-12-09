@@ -33,7 +33,7 @@ jobs:
 
       - name: Build OrbitDustApp.exe (Flet Desktop, 100% Standalone)
         run: |
-          flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner --hidden-import build_readings --hidden-import main --hidden-import openpyxl --hidden-import matplotlib --hidden-import numpy -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
+          flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --icon script/gui_app/assets/icon.ico --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner --hidden-import build_readings --hidden-import main --hidden-import openpyxl --hidden-import matplotlib --hidden-import numpy -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
 
       - name: Prepare offline Arduino CLI bundle (arduino:avr + RTClib + SD)
         run: |
@@ -50,6 +50,10 @@ jobs:
           if (Test-Path "README.md") { Copy-Item "README.md" "$out/" }
           if (Test-Path "script/banner.txt") { Copy-Item "script/banner.txt" "$out/script/" }
           if (Test-Path "script/banner.png") { Copy-Item "script/banner.png" "$out/script/" }
+          if (Test-Path "script/gui_app/assets") {
+            New-Item -ItemType Directory -Force -Path "$out/script/gui_app" | Out-Null
+            Copy-Item -Recurse "script/gui_app/assets" "$out/script/gui_app/assets"
+          }
           Copy-Item -Recurse "script/calibration_and_upload/firmware" "$out/script/calibration_and_upload/firmware"
           Copy-Item -Recurse "script/calibration_and_upload/data" "$out/script/calibration_and_upload/data"
           Copy-Item -Recurse "script/calibration_and_upload/.orbit" "$out/script/calibration_and_upload/.orbit"

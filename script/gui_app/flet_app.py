@@ -1167,6 +1167,15 @@ class OrbitFletApp:
             on_change=self._on_nav_change,
         )
 
+        icon_png = runner.ROOT_DIR / "script" / "gui_app" / "assets" / "icon.png"
+        if not icon_png.is_file():
+            icon_png = APP_DIR / "assets" / "icon.png"
+        brand_mark: ft.Control = (
+            ft.Image(src=str(icon_png), width=28, height=28, fit=ft.BoxFit.CONTAIN)
+            if icon_png.is_file()
+            else ft.Icon(ft.Icons.RADAR, color=p["accent"], size=24)
+        )
+
         header = ft.Container(
             bgcolor=p["header"],
             border=ft.Border(bottom=ft.BorderSide(1, p["border"])),
@@ -1177,7 +1186,7 @@ class OrbitFletApp:
                     ft.Row(
                         spacing=10,
                         controls=[
-                            ft.Icon(ft.Icons.RADAR, color=p["accent"], size=24),
+                            brand_mark,
                             ft.Column(
                                 spacing=1,
                                 controls=[
@@ -1238,6 +1247,9 @@ class OrbitFletApp:
 
     async def start(self) -> None:
         self.page.window.maximized = True
+        icon_ico = runner.ROOT_DIR / "script" / "gui_app" / "assets" / ("icon.ico" if os.name == "nt" else "icon.png")
+        if icon_ico.is_file():
+            self.page.window.icon = str(icon_ico)
         script_dir = runner.ROOT_DIR / "script"
         png_path = script_dir / "banner.png"
         txt_path = script_dir / "banner.txt"
