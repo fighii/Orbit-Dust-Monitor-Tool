@@ -90,12 +90,11 @@ class OrbitDustNativeApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Orbit Dust Monitor 1.0")
-        self.minsize(COMPACT_WIDTH, 600)
+        self.minsize(820, 600)
 
         self._busy = False
         self._plot_adv_open = False
         self._ard_adv_open = False
-        self._viewer_open = True
         self._monitoring = False
         self._stop_event = threading.Event()
         self._photo_refs: dict[str, tk.PhotoImage] = {}
@@ -170,18 +169,16 @@ class OrbitDustNativeApp(tk.Tk):
         style.configure("Primary.TButton", font=self._fonts["bold"], padding=(14, 5))
 
     def _build_layout(self) -> None:
-        self.columnconfigure(0, weight=0, minsize=COMPACT_WIDTH)
-        self.columnconfigure(1, weight=1, minsize=560)
+        self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
 
-        # Left main utility column
-        left = ttk.Frame(self, padding=(10, 8, 10, 10))
-        left.grid(row=0, column=0, sticky="nsew")
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(1, weight=1)
+        root = ttk.Frame(self, padding=(12, 8, 12, 10))
+        root.grid(row=0, column=0, sticky="nsew")
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
 
         # Compact top summary strip
-        hdr = tk.Frame(left, bg=C_HEADER_BG, highlightbackground=C_BORDER, highlightthickness=1)
+        hdr = tk.Frame(root, bg=C_HEADER_BG, highlightbackground=C_BORDER, highlightthickness=1)
         hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         tk.Label(
             hdr,
@@ -199,13 +196,13 @@ class OrbitDustNativeApp(tk.Tk):
         )
         self.lbl_top_summary.pack(anchor="w", padx=10, pady=(1, 6))
 
-        # 3-tab Notebook (1:1 mapping to start.sh / launcher.py)
-        self.main_tabs = ttk.Notebook(left)
+        # 3-tab Notebook (each tab uses the full maximized space for its own job)
+        self.main_tabs = ttk.Notebook(root)
         self.main_tabs.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
 
-        tab_arduino = ttk.Frame(self.main_tabs, padding=(8, 8))
-        tab_sd = ttk.Frame(self.main_tabs, padding=(8, 8))
-        tab_plot = ttk.Frame(self.main_tabs, padding=(8, 8))
+        tab_arduino = ttk.Frame(self.main_tabs, padding=(10, 10))
+        tab_sd = ttk.Frame(self.main_tabs, padding=(10, 10))
+        tab_plot = ttk.Frame(self.main_tabs, padding=(10, 10))
         self.main_tabs.add(tab_arduino, text="1. Arduino")
         self.main_tabs.add(tab_sd, text="2. Impor SD")
         self.main_tabs.add(tab_plot, text="3. Peta & Grafik")
@@ -215,22 +212,23 @@ class OrbitDustNativeApp(tk.Tk):
         self._build_plot_tab(tab_plot)
 
         # Shared Rufus-style Status + Action Bar
-        self._build_status_section(left)
-        self._build_action_bar(left)
-
-        # Right-hand Plot Viewer (open by default for maximized layout)
-        self.viewer_frame = ttk.Frame(self, padding=(0, 8, 10, 10))
-        self._build_viewer(self.viewer_frame)
-        self.viewer_frame.grid(row=0, column=1, sticky="nsew")
+        self._build_status_section(root)
+        self._build_action_bar(root)
 
     # ------------------------------------------------------------------ Tab 1: Arduino
 
     def _build_arduino_tab(self, parent: ttk.Frame) -> None:
-        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=0, minsize=460)
+        parent.columnconfigure(1, weight=1)
+        parent.rowconfigure(0, weight=1)
+
+        left_col = ttk.Frame(parent)
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left_col.columnconfigure(0, weight=1)
 
         # Device & Port section
-        dev = ttk.LabelFrame(parent, text="Perangkat & Koneksi", style="Section.TLabelframe", padding=(8, 6))
-        dev.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        dev = ttk.LabelFrame(left_col, text="Perangkat & Koneksi", style="Section.TLabelframe", padding=(8, 6))
+        dev.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         dev.columnconfigure(1, weight=1)
 
         ttk.Label(dev, text="Unit").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
@@ -259,8 +257,8 @@ class OrbitDustNativeApp(tk.Tk):
         self.btn_ard_setup.grid(row=0, column=1, sticky="e")
 
         # Calibration & Baseline section
-        cal = ttk.LabelFrame(parent, text="Kalibrasi & Baseline Sensor", style="Section.TLabelframe", padding=(8, 6))
-        cal.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        cal = ttk.LabelFrame(left_col, text="Kalibrasi & Baseline Sensor", style="Section.TLabelframe", padding=(8, 6))
+        cal.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         cal.columnconfigure(0, weight=1)
 
         ttk.Label(cal, text="Kondisi ruangan kalibrasi", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
@@ -313,10 +311,22 @@ class OrbitDustNativeApp(tk.Tk):
         self.btn_ard_del_cal = ttk.Button(adv_btns, text="Hapus Kalibrasi Unit", command=self._on_delete_cal)
         self.btn_ard_del_cal.pack(side="left")
 
-        # Live Monitor readout box
-        mon = ttk.LabelFrame(parent, text="Monitor Langsung", style="Section.TLabelframe", padding=(8, 6))
-        mon.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        # Arduino primary action buttons
+        act = ttk.Frame(left_col)
+        act.grid(row=2, column=0, sticky="ew", pady=(2, 0))
+        act.columnconfigure((0, 1, 2), weight=1)
+        self.btn_ard_cal = ttk.Button(act, text="Kalibrasi Unit", command=self._on_calibrate_unit)
+        self.btn_ard_cal.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_ard_upload = ttk.Button(act, text="Upload Program", style="Primary.TButton", command=self._on_upload_unit)
+        self.btn_ard_upload.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        self.btn_ard_monitor = ttk.Button(act, text="Monitor Langsung", command=self._on_toggle_monitor)
+        self.btn_ard_monitor.grid(row=0, column=2, sticky="ew")
+
+        # Right column: Live Monitor readout + recent serial rows
+        mon = ttk.LabelFrame(parent, text="Monitor Langsung (Serial)", style="Section.TLabelframe", padding=(10, 8))
+        mon.grid(row=0, column=1, sticky="nsew")
         mon.columnconfigure(0, weight=1)
+        mon.rowconfigure(3, weight=1)
 
         self.lbl_mon_val = tk.Label(
             mon,
@@ -328,20 +338,20 @@ class OrbitDustNativeApp(tk.Tk):
         )
         self.lbl_mon_val.grid(row=0, column=0, sticky="w")
         self.lbl_mon_meta = ttk.Label(mon, text="Klik Monitor Langsung untuk membaca data serial.", style="Muted.TLabel")
-        self.lbl_mon_meta.grid(row=1, column=0, sticky="w")
+        self.lbl_mon_meta.grid(row=1, column=0, sticky="w", pady=(2, 4))
         self.mon_meter = ttk.Progressbar(mon, mode="determinate", maximum=500, value=0)
-        self.mon_meter.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self.mon_meter.grid(row=2, column=0, sticky="ew", pady=(0, 8))
 
-        # Arduino primary action buttons
-        act = ttk.Frame(parent)
-        act.grid(row=3, column=0, sticky="ew", pady=(2, 0))
-        act.columnconfigure((0, 1, 2), weight=1)
-        self.btn_ard_cal = ttk.Button(act, text="Kalibrasi Unit", command=self._on_calibrate_unit)
-        self.btn_ard_cal.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn_ard_upload = ttk.Button(act, text="Upload Program", style="Primary.TButton", command=self._on_upload_unit)
-        self.btn_ard_upload.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self.btn_ard_monitor = ttk.Button(act, text="Monitor Langsung", command=self._on_toggle_monitor)
-        self.btn_ard_monitor.grid(row=0, column=2, sticky="ew")
+        self.tree_mon = ttk.Treeview(mon, columns=("sec", "ts", "unit", "val"), show="headings", height=12)
+        for col, title, w in (
+            ("sec", "Detik", 70),
+            ("ts", "Timestamp", 170),
+            ("unit", "Unit", 80),
+            ("val", "Debu (ug/m3)", 110),
+        ):
+            self.tree_mon.heading(col, text=title)
+            self.tree_mon.column(col, width=w, anchor="center" if col != "ts" else "w")
+        self.tree_mon.grid(row=3, column=0, sticky="nsew")
 
     # ------------------------------------------------------------------ Tab 2: SD Card
 
@@ -400,9 +410,15 @@ class OrbitDustNativeApp(tk.Tk):
     # ------------------------------------------------------------------ Tab 3: Plot
 
     def _build_plot_tab(self, parent: ttk.Frame) -> None:
-        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=0, minsize=460)
+        parent.columnconfigure(1, weight=1)
+        parent.rowconfigure(0, weight=1)
 
-        data_box = ttk.LabelFrame(parent, text="Sumber Data", style="Section.TLabelframe", padding=(8, 6))
+        left_col = ttk.Frame(parent)
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left_col.columnconfigure(0, weight=1)
+
+        data_box = ttk.LabelFrame(left_col, text="Sumber Data", style="Section.TLabelframe", padding=(8, 6))
         data_box.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         data_box.columnconfigure(0, weight=1)
 
@@ -426,7 +442,7 @@ class OrbitDustNativeApp(tk.Tk):
         self.btn_setup_venv.grid(row=0, column=1, rowspan=2, sticky="e", padx=(6, 0))
         self.btn_setup_venv.grid_remove()
 
-        geo_box = ttk.LabelFrame(parent, text="Posisi Area & Sensor (meter)", style="Section.TLabelframe", padding=(8, 6))
+        geo_box = ttk.LabelFrame(left_col, text="Posisi Area & Sensor (meter)", style="Section.TLabelframe", padding=(8, 6))
         geo_box.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         geo_box.columnconfigure(0, weight=1)
 
@@ -513,9 +529,14 @@ class OrbitDustNativeApp(tk.Tk):
             ttk.Entry(cell, textvariable=var).grid(row=1, column=0, sticky="ew")
 
         self.btn_run_plot = ttk.Button(
-            parent, text="MULAI: Buat Peta & Grafik", style="Primary.TButton", command=self._on_run_main
+            left_col, text="MULAI: Buat Peta & Grafik", style="Primary.TButton", command=self._on_run_main
         )
-        self.btn_run_plot.grid(row=2, column=0, sticky="ew", pady=(2, 0))
+        self.btn_run_plot.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+
+        # Right column inside Tab 3 ONLY: Plot Visualization Viewer
+        viewer_col = ttk.Frame(parent)
+        viewer_col.grid(row=0, column=1, sticky="nsew")
+        self._build_viewer(viewer_col)
 
     # ------------------------------------------------------------------ Shared Status, Action Bar & Viewer
 
@@ -538,7 +559,7 @@ class OrbitDustNativeApp(tk.Tk):
     def _build_action_bar(self, parent: ttk.Frame) -> None:
         bar = ttk.Frame(parent)
         bar.grid(row=3, column=0, sticky="ew")
-        bar.columnconfigure(3, weight=1)
+        bar.columnconfigure(2, weight=1)
 
         ttk.Button(bar, text="Folder Data", command=lambda: open_in_os(runner.DATA_DIR)).grid(
             row=0, column=0, padx=(0, 4)
@@ -546,9 +567,7 @@ class OrbitDustNativeApp(tk.Tk):
         ttk.Button(bar, text="Log / Ringkasan", command=self._open_log_dialog).grid(
             row=0, column=1, padx=(0, 4)
         )
-        self.btn_toggle_viewer = ttk.Button(bar, text="Tutup Grafik", command=self._toggle_viewer)
-        self.btn_toggle_viewer.grid(row=0, column=2, padx=(0, 4))
-        ttk.Button(bar, text="TUTUP", command=self._on_close).grid(row=0, column=4)
+        ttk.Button(bar, text="TUTUP", command=self._on_close).grid(row=0, column=3)
 
     def _build_viewer(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
@@ -615,36 +634,6 @@ class OrbitDustNativeApp(tk.Tk):
         else:
             self.plot_adv_frame.grid_forget()
             self.btn_plot_adv.configure(text="Denah & opsi lanjutan")
-
-    def _is_maximized(self) -> bool:
-        try:
-            if os.name == "nt" or platform.system() == "Darwin":
-                return self.state() == "zoomed"
-            return bool(self.attributes("-zoomed"))
-        except tk.TclError:
-            return False
-
-    def _toggle_viewer(self, force_open: bool | None = None) -> None:
-        target = (not self._viewer_open) if force_open is None else force_open
-        if target == self._viewer_open:
-            return
-        self._viewer_open = target
-        maximized = self._is_maximized()
-        cur_h = max(self.winfo_height(), WINDOW_HEIGHT)
-        if self._viewer_open:
-            self.columnconfigure(0, weight=0, minsize=COMPACT_WIDTH)
-            self.columnconfigure(1, weight=1, minsize=560)
-            self.viewer_frame.grid(row=0, column=1, sticky="nsew")
-            self.btn_toggle_viewer.configure(text="Tutup Grafik")
-            if not maximized:
-                self.geometry(f"{EXPANDED_WIDTH}x{cur_h}")
-        else:
-            self.viewer_frame.grid_forget()
-            self.columnconfigure(1, weight=0, minsize=0)
-            self.columnconfigure(0, weight=1 if maximized else 0, minsize=COMPACT_WIDTH)
-            self.btn_toggle_viewer.configure(text="Hasil Grafik")
-            if not maximized:
-                self.geometry(f"{COMPACT_WIDTH}x{cur_h}")
 
     def _open_log_dialog(self) -> None:
         dlg = tk.Toplevel(self)
@@ -1105,6 +1094,10 @@ class OrbitDustNativeApp(tk.Tk):
                     style="Err.TLabel" if val >= 450.0 else "Muted.TLabel",
                 )
                 self.mon_meter.configure(value=min(500.0, max(0.0, val)))
+                self.tree_mon.insert("", 0, values=(elapsed, ts, unit_id, f"{val:.1f}"))
+                children = self.tree_mon.get_children()
+                if len(children) > 50:
+                    self.tree_mon.delete(children[-1])
 
             self.after(0, _update)
 
@@ -1443,7 +1436,6 @@ class OrbitDustNativeApp(tk.Tk):
             lines.append(f"Estimasi puncak sumber: {summary['source_peak']} ug/m3")
         self._last_log_text = "\n".join(lines) if len(lines) > 2 else (res.get("stdout") or "").strip()
 
-        self._toggle_viewer(force_open=True)
         self.refresh_all(preferred_wb=self.var_workbook.get(), preferred_plot=out_name)
 
     def _on_plot_dir_changed(self) -> None:
