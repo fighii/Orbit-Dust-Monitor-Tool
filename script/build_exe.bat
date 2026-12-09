@@ -27,24 +27,24 @@ if not exist "%BUILD_VENV%\Scripts\python.exe" (
     if errorlevel 1 goto fail
 )
 
-echo Memasang PyInstaller...
+echo Memasang Flet dan PyInstaller...
 "%BUILD_VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul
-"%BUILD_VENV%\Scripts\python.exe" -m pip install pyinstaller
+"%BUILD_VENV%\Scripts\python.exe" -m pip install flet pyinstaller
 if errorlevel 1 goto fail
 
-echo Mengompilasi OrbitDustApp.exe...
-"%BUILD_VENV%\Scripts\pyinstaller.exe" ^
-    --noconfirm ^
-    --onefile ^
-    --windowed ^
+echo Mengompilasi OrbitDustApp.exe (Flet Desktop)...
+"%BUILD_VENV%\Scripts\flet.exe" pack "%~dp0gui_app\flet_app.py" ^
+    -y ^
     --name OrbitDustApp ^
-    --paths "%~dp0gui_app" ^
-    --paths "%~dp0calibration_and_upload" ^
-    --paths "%~dp0automation_plot" ^
+    --product-name "Orbit Dust Monitor Tool" ^
+    --file-description "Orbit Dust Monitor Desktop GUI" ^
     --hidden-import orbit_dust_tool ^
     --hidden-import import_sdcard ^
-    --hidden-import ui_widgets ^
-    "%~dp0gui_app\native_app.py"
+    --hidden-import runner ^
+    -- ^
+    --paths "%~dp0gui_app" ^
+    --paths "%~dp0calibration_and_upload" ^
+    --paths "%~dp0automation_plot"
 if errorlevel 1 goto fail
 
 copy /Y "%~dp0..\dist\OrbitDustApp.exe" "%~dp0..\OrbitDustApp.exe" >nul

@@ -1,0 +1,2076 @@
+"""Flet (Flutter native desktop) GUI for Orbit Dust Monitor Tool.
+
+Swiss-Minimalist Industrial Instrument UI (UI/UX Pro Max) supporting Light & Dark
+modes, smooth fade transitions, rounded buttons, Material icons, chevron list rows
+and expansion tiles, 5-second non-skippable splash banner, floating drag-on-grid
+with point/area dust source, overlapping CSV session picker, median/mean/max +
+per-1/5/10-minute maps, and 60fps InteractiveViewer zoom/pan preview.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import threading
+from typing import Any
+
+import flet as ft
+
+APP_DIR = Path(__file__).resolve().parent
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+import runner  # noqa: E402
+
+UNIT_IDS = ("Unit 01", "Unit 02", "Unit 03", "Unit 04")
+PLOT_TABS = (
+    ("dust_map_2d", "Peta Kontur 2D"),
+    ("dust_map_3d", "Permukaan 3D"),
+    ("dust_readings_3d_lines", "Grafik Waktu 3D"),
+)
+STAT_CHOICES = (
+    ("median", "Median (nilai tengah)", "Disarankan: tahan terhadap lonjakan sesaat / outlier sensor."),
+    ("mean", "Mean (rata-rata)", "Cocok untuk menghitung paparan total debu / standar K3 (TWA)."),
+    ("max", "Max (puncak)", "Menampilkan skenario terburuk saat puncak penyemprotan debu."),
+)
+WINDOW_CHOICES = (
+    (0, "Keseluruhan data (1 set peta)"),
+    (1, "Per 1 menit"),
+    (5, "Per 5 menit"),
+    (10, "Per 10 menit"),
+)
+
+# UI/UX Pro Max Swiss-Minimalist Industrial Palette (WCAG AA/AAA >= 4.5:1)
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#F8FAFC",
+        "surface": "#FFFFFF",
+        "header": "#F1F5F9",
+        "border": "#CBD5E1",
+        "ink": "#0F172A",
+        "muted": "#475569",
+        "primary": "#1E3A5F",
+        "secondary": "#2563EB",
+        "accent": "#059669",
+        "warn": "#B45309",
+        "err": "#DC2626",
+        "grid": "#E2E8F0",
+    },
+    "dark": {
+        "bg": "#0F172A",
+        "surface": "#1E293B",
+        "header": "#162032",
+        "border": "#334155",
+        "ink": "#F8FAFC",
+        "muted": "#94A3B8",
+        "primary": "#2563EB",
+        "secondary": "#3B82F6",
+        "accent": "#10B981",
+        "warn": "#FBBF24",
+        "err": "#F87171",
+        "grid": "#334155",
+    },
+}
+
+THEME_PREF_FILE = runner.DATA_DIR / ".ui_theme"
+BTN_SHAPE = ft.RoundedRectangleBorder(radius=8)
+
+
+def _load_saved_theme() -> str:
+    try:
+        val = THEME_PREF_FILE.read_text(encoding="utf-8").strip().lower()
+        if val in PALETTES:
+            return val
+    except OSError:
+        pass
+    return "light"
+
+
+def _save_theme_pref(mode: str) -> None:
+    try:
+        THEME_PREF_FILE.parent.mkdir(parents=True, exist_ok=True)
+        THEME_PREF_FILE.write_text(mode, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def open_in_os(target: Path) -> None:
+    try:
+        if os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif platform.system() == "Darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(
+                ["xdg-open", str(target)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except OSError:
+        pass
+
+
+class OrbitFletApp:
+    """Controller for the unified 3-tab Flet desktop application."""
+
+    def __init__(self, page: ft.Page) -> None:
+        self.page = page
+        self.theme_mode = _load_saved_theme()
+        self.busy = False
+        self.monitoring = False
+        self.stop_event = threading.Event()
+        self.active_nav = 0
+        self.active_plot_tab = "dust_map_2d"
+        self.last_log = "Belum ada aktivitas pada sesi ini."
+
+        self.boards: list[tuple[str, str]] = []
+        self.room_presets: list[tuple[str, str, str, float]] = []
+        self.sd_drives: list[dict[str, Any]] = []
+        self.sd_files: list[dict[str, Any]] = []
+        self.workbooks: list[dict[str, Any]] = []
+        self.plot_dirs: list[dict[str, Any]] = []
+        self.plot_segments: list[tuple[str, str]] = [("", "Keseluruhan")]
+        self.mon_rows: list[tuple[int, str, str, float]] = []
+
+        # Plot geometry state
+        self.source_mode = "Titik"
+        self.snap_grid = True
+
+        self.file_picker = ft.FilePicker()
+        self.page.services.append(self.file_picker)
+
+        self._configure_page_theme()
+        self._build_controls()
+
+    @property
+    def pal(self) -> dict[str, str]:
+        return PALETTES[self.theme_mode]
+
+    def _configure_page_theme(self) -> None:
+        p_light = PALETTES["light"]
+        p_dark = PALETTES["dark"]
+        self.page.title = "Orbit Dust Monitor 1.0"
+        self.page.padding = 0
+        self.page.theme = ft.Theme(
+            color_scheme=ft.ColorScheme(
+                primary=p_light["primary"],
+                secondary=p_light["accent"],
+                surface=p_light["surface"],
+                error=p_light["err"],
+            ),
+            use_material3=True,
+        )
+        self.page.dark_theme = ft.Theme(
+            color_scheme=ft.ColorScheme(
+                primary=p_dark["primary"],
+                secondary=p_dark["accent"],
+                surface=p_dark["surface"],
+                error=p_dark["err"],
+            ),
+            use_material3=True,
+        )
+        self.page.theme_mode = ft.ThemeMode.DARK if self.theme_mode == "dark" else ft.ThemeMode.LIGHT
+        self.page.bgcolor = self.pal["bg"]
+
+    def _card(self, title: str, icon: ft.IconData, body: ft.Control, *, expand: bool = False) -> ft.Container:
+        p = self.pal
+        return ft.Container(
+            expand=expand,
+            bgcolor=p["surface"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.all(12),
+            content=ft.Column(
+                expand=expand,
+                spacing=8,
+                controls=[
+                    ft.Row(
+                        spacing=6,
+                        controls=[
+                            ft.Icon(icon, size=16, color=p["accent"]),
+                            ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=p["ink"]),
+                        ],
+                    ),
+                    ft.Divider(height=1, color=p["border"]),
+                    body,
+                ],
+            ),
+        )
+
+    def _chevron_tile(self, title: str, subtitle: str, icon: ft.IconData, on_click) -> ft.Container:
+        p = self.pal
+        return ft.Container(
+            bgcolor=p["header"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=ft.BorderRadius.all(8),
+            ink=True,
+            on_click=on_click,
+            content=ft.ListTile(
+                dense=True,
+                leading=ft.Icon(icon, color=p["accent"], size=18),
+                title=ft.Text(title, size=12, weight=ft.FontWeight.W_600, color=p["ink"]),
+                subtitle=ft.Text(subtitle, size=11, color=p["muted"]),
+                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=p["muted"], size=18),
+            ),
+        )
+
+    def _btn_primary(self, label: str, icon: ft.IconData, on_click, *, expand: bool = False) -> ft.FilledButton:
+        return ft.FilledButton(
+            content=label,
+            icon=icon,
+            expand=expand,
+            style=ft.ButtonStyle(shape=BTN_SHAPE, padding=ft.Padding.symmetric(horizontal=14, vertical=10)),
+            on_click=on_click,
+        )
+
+    def _btn_secondary(self, label: str, icon: ft.IconData | None, on_click, *, expand: bool = False) -> ft.OutlinedButton:
+        return ft.OutlinedButton(
+            content=label,
+            icon=icon,
+            expand=expand,
+            style=ft.ButtonStyle(shape=BTN_SHAPE, padding=ft.Padding.symmetric(horizontal=12, vertical=10)),
+            on_click=on_click,
+        )
+
+    def _notify(self, message: str, *, error: bool = False) -> None:
+        self.page.show_dialog(
+            ft.SnackBar(
+                content=ft.Text(message, color="#FFFFFF"),
+                bgcolor=self.pal["err"] if error else self.pal["primary"],
+                duration=3000,
+            )
+        )
+
+    # ------------------------------------------------------------------ Build Controls
+
+    def _build_controls(self) -> None:
+        # Shared status bar
+        self.status_bar = ft.ProgressBar(value=0, height=6, border_radius=ft.BorderRadius.all(4))
+        self.lbl_status = ft.Text("SIAP", size=12, color=self.pal["muted"])
+        self.btn_cancel = ft.OutlinedButton(
+            content="Batal",
+            icon=ft.Icons.STOP_CIRCLE_OUTLINED,
+            disabled=True,
+            style=ft.ButtonStyle(shape=BTN_SHAPE),
+            on_click=self._on_cancel,
+        )
+        self.lbl_top_summary = ft.Text("Memeriksa status perangkat & folder data...", size=11, color=self.pal["muted"])
+
+        # ---- Tab 1: Arduino controls
+        self.dd_ard_unit = ft.Dropdown(
+            label="Unit",
+            value="Unit 01",
+            dense=True,
+            expand=True,
+            options=[ft.dropdown.Option(u) for u in UNIT_IDS],
+        )
+        self.dd_ard_board = ft.Dropdown(label="Papan", dense=True, expand=True, options=[])
+        self.tf_ard_port = ft.TextField(label="Port COM / USB", dense=True, expand=True)
+        self.dd_ard_port = ft.Dropdown(
+            label="Port Terdeteksi",
+            dense=True,
+            expand=True,
+            options=[],
+            on_select=lambda e: self._set_port_from_dd(e.control.value),
+        )
+        self.dd_ard_room = ft.Dropdown(label="Kondisi Ruangan Kalibrasi", dense=True, expand=True, options=[])
+        self.lbl_ard_cli_sub = ft.Text("Memeriksa status arduino-cli...", size=11, color=self.pal["muted"])
+        self.tf_ard_warmup = ft.TextField(label="Warmup (dtk)", value="180", dense=True, expand=True)
+        self.tf_ard_sens = ft.TextField(label="Sensitivitas", value="170.0", dense=True, expand=True)
+        self.tf_ard_interval = ft.TextField(label="Interval (ms)", value="1000", dense=True, expand=True)
+
+        self.tbl_cal = ft.DataTable(
+            column_spacing=12,
+            heading_row_height=32,
+            data_row_min_height=30,
+            data_row_max_height=32,
+            columns=[
+                ft.DataColumn(ft.Text("Unit", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Sumber", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("ADC", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Voc (V)", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Tanggal", size=11, weight=ft.FontWeight.W_600)),
+            ],
+            rows=[],
+        )
+        self.lbl_mon_val = ft.Text("- ug/m3", size=24, weight=ft.FontWeight.BOLD)
+        self.lbl_mon_meta = ft.Text("Klik Monitor untuk membaca data serial secara langsung.", size=11, color=self.pal["muted"])
+        self.mon_meter = ft.ProgressBar(value=0, height=10, border_radius=ft.BorderRadius.all(5))
+        self.tbl_mon = ft.DataTable(
+            column_spacing=16,
+            heading_row_height=32,
+            data_row_min_height=28,
+            data_row_max_height=30,
+            columns=[
+                ft.DataColumn(ft.Text("Detik", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Timestamp", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Unit", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Debu (ug/m3)", size=11, weight=ft.FontWeight.W_600)),
+            ],
+            rows=[],
+        )
+        self.btn_ard_monitor = ft.FilledButton(
+            content="Monitor",
+            icon=ft.Icons.SENSORS,
+            expand=True,
+            style=ft.ButtonStyle(shape=BTN_SHAPE, padding=ft.Padding.symmetric(horizontal=12, vertical=10)),
+            on_click=self._on_toggle_monitor,
+        )
+
+        # ---- Tab 2: SD Card controls
+        self.dd_sd_drive = ft.Dropdown(
+            label="Drive Removable Terdeteksi",
+            dense=True,
+            expand=True,
+            options=[],
+            on_select=lambda _e: self.page.run_task(self._scan_sd_async),
+        )
+        self.lbl_sd_info = ft.Text("Colok kartu SD lalu klik Segarkan atau Pilih Folder.", size=11, color=self.pal["muted"])
+        self.tbl_sd = ft.DataTable(
+            column_spacing=20,
+            heading_row_height=34,
+            data_row_min_height=30,
+            data_row_max_height=32,
+            columns=[
+                ft.DataColumn(ft.Text("Nama File", size=12, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Unit", size=12, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Ukuran", size=12, weight=ft.FontWeight.W_600)),
+            ],
+            rows=[],
+        )
+
+        # ---- Tab 3: Plot controls
+        self.dd_workbook = ft.Dropdown(
+            label="Workbook Excel (data/excel)",
+            dense=True,
+            expand=True,
+            options=[],
+            on_select=lambda _e: self.page.run_task(self._load_geometry_async),
+        )
+        self.lbl_csv_tile_sub = ft.Text("Memeriksa folder data/csv_data...", size=11, color=self.pal["muted"])
+        self.lbl_venv = ft.Text("Pustaka plot: memeriksa...", size=11, color=self.pal["muted"])
+        self.btn_setup_venv = ft.OutlinedButton(
+            content="Siapkan Pustaka",
+            icon=ft.Icons.DOWNLOAD,
+            visible=False,
+            style=ft.ButtonStyle(shape=BTN_SHAPE),
+            on_click=lambda _e: self.page.run_task(self._setup_venv_async),
+        )
+
+        self.tf_geo: dict[str, ft.TextField] = {
+            "Area_X_m": ft.TextField(label="Area X (m)", dense=True, expand=True),
+            "Area_Y_m": ft.TextField(label="Area Y (m)", dense=True, expand=True),
+            "Dust_Source_X_m": ft.TextField(label="Sumber X (m)", dense=True, expand=True),
+            "Dust_Source_Y_m": ft.TextField(label="Sumber Y (m)", dense=True, expand=True),
+            "Dust_Source_W_m": ft.TextField(label="Lebar Sumber (m)", value="0", dense=True, width=120),
+            "Dust_Source_H_m": ft.TextField(label="Panjang Sumber (m)", value="0", dense=True, width=120),
+        }
+        self.tf_units: dict[str, tuple[ft.TextField, ft.TextField]] = {
+            u: (ft.TextField(dense=True, expand=True), ft.TextField(dense=True, expand=True)) for u in UNIT_IDS
+        }
+        self.cb_units: dict[str, ft.Checkbox] = {u: ft.Checkbox(value=True) for u in UNIT_IDS}
+        self.tf_grid_cells = ft.TextField(label="Grid Cells (2-200)", value="60", dense=True, expand=True)
+        self.tf_core_radius = ft.TextField(label="Core Radius (m)", value="1.0", dense=True, expand=True)
+        self.tf_decay_exp = ft.TextField(label="Decay k (opsional)", value="", dense=True, expand=True)
+
+        self.dd_stat = ft.Dropdown(
+            label="Metode Statistik",
+            value="median",
+            dense=True,
+            expand=True,
+            options=[ft.dropdown.Option(key=k, text=lbl) for k, lbl, _ in STAT_CHOICES],
+            on_select=self._on_stat_change,
+        )
+        self.dd_win = ft.Dropdown(
+            label="Interval Peta",
+            value="0",
+            dense=True,
+            expand=True,
+            options=[ft.dropdown.Option(key=str(m), text=lbl) for m, lbl in WINDOW_CHOICES],
+        )
+        self.lbl_stat_hint = ft.Text(STAT_CHOICES[0][2], size=11, color=self.pal["muted"])
+        self.lbl_geo_info = ft.Text("Koordinat siap diatur.", size=11, color=self.pal["muted"])
+
+        # Preview viewer controls
+        self.dd_plot_dir = ft.Dropdown(
+            label="Folder Plot",
+            dense=True,
+            expand=True,
+            options=[],
+            on_select=lambda _e: self._load_plot_dir(self.dd_plot_dir.value or ""),
+        )
+        self.dd_plot_seg = ft.Dropdown(
+            label="Segmen",
+            dense=True,
+            width=210,
+            options=[],
+            on_select=lambda _e: self._render_preview(),
+        )
+        self.preview_img_holder = ft.Container(
+            alignment=ft.Alignment(0, 0),
+            content=ft.Text("Belum ada pratinjau.\nKlik MULAI untuk membuat peta.", color=self.pal["muted"]),
+        )
+        self.interactive_viewer = ft.InteractiveViewer(
+            expand=True,
+            pan_enabled=True,
+            scale_enabled=True,
+            min_scale=0.5,
+            max_scale=5.0,
+            content=self.preview_img_holder,
+        )
+
+    # ------------------------------------------------------------------ Views
+
+    def _build_arduino_view(self) -> ft.Control:
+        left_col = ft.Column(
+            width=480,
+            scroll=ft.ScrollMode.AUTO,
+            spacing=10,
+            controls=[
+                self._card(
+                    "Perangkat & Koneksi",
+                    ft.Icons.MEMORY,
+                    ft.Column(
+                        spacing=8,
+                        controls=[
+                            ft.Row([self.dd_ard_unit, self.dd_ard_board], spacing=8),
+                            ft.Row(
+                                [
+                                    self.dd_ard_port,
+                                    self._btn_secondary(
+                                        "Segarkan",
+                                        ft.Icons.REFRESH,
+                                        lambda _e: self.page.run_task(self._refresh_ports_async),
+                                    ),
+                                ],
+                                spacing=8,
+                            ),
+                            self.tf_ard_port,
+                            ft.Container(
+                                bgcolor=self.pal["header"],
+                                border=ft.Border.all(1, self.pal["border"]),
+                                border_radius=ft.BorderRadius.all(8),
+                                ink=True,
+                                on_click=lambda _e: self.page.run_task(self._setup_arduino_async),
+                                content=ft.ListTile(
+                                    dense=True,
+                                    leading=ft.Icon(ft.Icons.BUILD_CIRCLE_OUTLINED, color=self.pal["accent"], size=18),
+                                    title=ft.Text("Persiapan Arduino CLI", size=12, weight=ft.FontWeight.W_600),
+                                    subtitle=self.lbl_ard_cli_sub,
+                                    trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18),
+                                ),
+                            ),
+                        ],
+                    ),
+                ),
+                self._card(
+                    "Kalibrasi & Baseline Sensor",
+                    ft.Icons.TUNE,
+                    ft.Column(
+                        spacing=8,
+                        controls=[
+                            self.dd_ard_room,
+                            ft.Container(
+                                border=ft.Border.all(1, self.pal["border"]),
+                                border_radius=ft.BorderRadius.all(8),
+                                content=self.tbl_cal,
+                            ),
+                            ft.ExpansionTile(
+                                title=ft.Text("Pengaturan Lanjutan", size=12, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Warmup, sensitivitas, interval, hapus kalibrasi", size=11),
+                                controls_padding=ft.Padding.all(8),
+                                controls=[
+                                    ft.Row([self.tf_ard_warmup, self.tf_ard_sens, self.tf_ard_interval], spacing=8),
+                                    ft.Row(
+                                        [
+                                            self._btn_secondary("Simpan Pengaturan", ft.Icons.SAVE, self._on_save_ard_cfg),
+                                            self._btn_secondary("Hapus Kalibrasi Unit", ft.Icons.DELETE_OUTLINE, self._on_del_cal),
+                                        ],
+                                        spacing=8,
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ),
+                ft.Row(
+                    spacing=8,
+                    controls=[
+                        self._btn_secondary(
+                            "Kalibrasi",
+                            ft.Icons.TRACK_CHANGES,
+                            lambda _e: self.page.run_task(self._calibrate_async),
+                            expand=True,
+                        ),
+                        self._btn_primary(
+                            "Upload Program",
+                            ft.Icons.UPLOAD,
+                            lambda _e: self.page.run_task(self._upload_async),
+                            expand=True,
+                        ),
+                        self.btn_ard_monitor,
+                    ],
+                ),
+            ],
+        )
+
+        right_col = self._card(
+            "Monitor Langsung (Serial)",
+            ft.Icons.MONITOR_HEART_OUTLINED,
+            ft.Column(
+                expand=True,
+                spacing=8,
+                controls=[
+                    self.lbl_mon_val,
+                    self.lbl_mon_meta,
+                    self.mon_meter,
+                    ft.Container(
+                        expand=True,
+                        border=ft.Border.all(1, self.pal["border"]),
+                        border_radius=ft.BorderRadius.all(8),
+                        content=ft.Column([self.tbl_mon], scroll=ft.ScrollMode.AUTO, expand=True),
+                    ),
+                ],
+            ),
+            expand=True,
+        )
+
+        return ft.Row(expand=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, controls=[left_col, right_col])
+
+    def _build_sd_view(self) -> ft.Control:
+        return ft.Column(
+            expand=True,
+            spacing=10,
+            controls=[
+                self._card(
+                    "Sumber Kartu SD",
+                    ft.Icons.SD_STORAGE_OUTLINED,
+                    ft.Column(
+                        spacing=8,
+                        controls=[
+                            ft.Row(
+                                spacing=8,
+                                controls=[
+                                    self.dd_sd_drive,
+                                    self._btn_secondary("Segarkan", ft.Icons.REFRESH, self._on_refresh_sd),
+                                    self._btn_secondary(
+                                        "Pilih Folder",
+                                        ft.Icons.FOLDER_OPEN,
+                                        lambda _e: self.page.run_task(self._browse_sd_async),
+                                    ),
+                                ],
+                            ),
+                            self.lbl_sd_info,
+                        ],
+                    ),
+                ),
+                self._card(
+                    "File CSV Logger Ditemukan",
+                    ft.Icons.LIST_ALT,
+                    ft.Column([self.tbl_sd], scroll=ft.ScrollMode.AUTO, expand=True),
+                    expand=True,
+                ),
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    controls=[
+                        ft.Text("File di kartu SD tidak akan dihapus (file identik dilewati otomatis).", size=12, color=self.pal["muted"]),
+                        self._btn_primary(
+                            "Salin ke data/csv_data",
+                            ft.Icons.DOWNLOAD,
+                            lambda _e: self.page.run_task(self._copy_sd_async),
+                        ),
+                    ],
+                ),
+            ],
+        )
+
+    def _build_plot_view(self) -> ft.Control:
+        unit_rows = []
+        for u in UNIT_IDS:
+            tx, ty = self.tf_units[u]
+            unit_rows.append(
+                ft.Row(
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Text(u, width=56, size=12, weight=ft.FontWeight.W_500),
+                        tx,
+                        ty,
+                        self.cb_units[u],
+                    ],
+                )
+            )
+
+        left_col = ft.Column(
+            width=480,
+            scroll=ft.ScrollMode.AUTO,
+            spacing=10,
+            controls=[
+                self._card(
+                    "Sumber Data",
+                    ft.Icons.TABLE_CHART_OUTLINED,
+                    ft.Column(
+                        spacing=8,
+                        controls=[
+                            self.dd_workbook,
+                            ft.Container(
+                                bgcolor=self.pal["header"],
+                                border=ft.Border.all(1, self.pal["border"]),
+                                border_radius=ft.BorderRadius.all(8),
+                                ink=True,
+                                on_click=lambda _e: self.page.run_task(self._open_session_picker_async),
+                                content=ft.ListTile(
+                                    dense=True,
+                                    leading=ft.Icon(ft.Icons.ADD_CHART, color=self.pal["accent"], size=18),
+                                    title=ft.Text("Pilih Sesi & Buat Excel dari CSV", size=12, weight=ft.FontWeight.W_600),
+                                    subtitle=self.lbl_csv_tile_sub,
+                                    trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18),
+                                ),
+                            ),
+                            ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[self.lbl_venv, self.btn_setup_venv],
+                            ),
+                        ],
+                    ),
+                ),
+                self._card(
+                    "Posisi Area & Sensor (meter)",
+                    ft.Icons.GRID_ON,
+                    ft.Column(
+                        spacing=8,
+                        controls=[
+                            ft.Row([self.tf_geo["Area_X_m"], self.tf_geo["Area_Y_m"]], spacing=8),
+                            ft.Row([self.tf_geo["Dust_Source_X_m"], self.tf_geo["Dust_Source_Y_m"]], spacing=8),
+                            ft.Row(
+                                [
+                                    ft.Text("Unit", width=56, size=11, color=self.pal["muted"]),
+                                    ft.Text("X (m)", expand=True, size=11, color=self.pal["muted"]),
+                                    ft.Text("Y (m)", expand=True, size=11, color=self.pal["muted"]),
+                                    ft.Text("Pakai", width=40, size=11, color=self.pal["muted"]),
+                                ],
+                                spacing=6,
+                            ),
+                            *unit_rows,
+                            self._chevron_tile(
+                                "Atur Posisi di Grid Interaktif",
+                                "Seret U1-U4 & Sumber (Titik / Area) pada jendela grid besar",
+                                ft.Icons.OPEN_WITH,
+                                lambda _e: self._open_grid_dialog(),
+                            ),
+                            ft.ExpansionTile(
+                                title=ft.Text("Opsi Lanjutan Model", size=12, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Grid cells, core radius, decay k", size=11),
+                                controls_padding=ft.Padding.all(8),
+                                controls=[ft.Row([self.tf_grid_cells, self.tf_core_radius, self.tf_decay_exp], spacing=8)],
+                            ),
+                            ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    self.lbl_geo_info,
+                                    self._btn_secondary(
+                                        "Simpan Excel",
+                                        ft.Icons.SAVE_OUTLINED,
+                                        lambda _e: self.page.run_task(self._save_geo_async),
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ),
+                self._card(
+                    "Opsi Plot (Statistik & Interval)",
+                    ft.Icons.PIE_CHART_OUTLINE,
+                    ft.Column(
+                        spacing=6,
+                        controls=[
+                            ft.Row([self.dd_stat, self.dd_win], spacing=8),
+                            self.lbl_stat_hint,
+                        ],
+                    ),
+                ),
+                self._btn_primary(
+                    "MULAI: Buat Peta & Grafik",
+                    ft.Icons.PLAY_ARROW,
+                    lambda _e: self.page.run_task(self._run_plot_async),
+                    expand=True,
+                ),
+            ],
+        )
+
+        # Plot view switcher buttons
+        plot_tab_btns = [
+            ft.FilledButton(
+                content=title,
+                style=ft.ButtonStyle(shape=BTN_SHAPE),
+                on_click=lambda _e, k=key: self._switch_plot_tab(k),
+            )
+            if key == self.active_plot_tab
+            else ft.OutlinedButton(
+                content=title,
+                style=ft.ButtonStyle(shape=BTN_SHAPE),
+                on_click=lambda _e, k=key: self._switch_plot_tab(k),
+            )
+            for key, title in PLOT_TABS
+        ]
+        self.plot_tab_row = ft.Row(spacing=6, controls=plot_tab_btns)
+
+        right_col = self._card(
+            "Hasil Visualisasi (Scroll / Klik-Seret untuk Zoom & Pan)",
+            ft.Icons.MAP_OUTLINED,
+            ft.Column(
+                expand=True,
+                spacing=8,
+                controls=[
+                    ft.Row(
+                        spacing=6,
+                        controls=[
+                            self.dd_plot_dir,
+                            self.dd_plot_seg,
+                            ft.IconButton(
+                                icon=ft.Icons.ZOOM_OUT,
+                                tooltip="Zoom Out",
+                                on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 0.8),
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.ZOOM_IN,
+                                tooltip="Zoom In",
+                                on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 1.25),
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.CENTER_FOCUS_STRONG,
+                                tooltip="Reset Zoom",
+                                on_click=lambda _e: self.page.run_task(self._reset_preview_async),
+                            ),
+                            self._btn_secondary("Buka SVG", ft.Icons.OPEN_IN_NEW, self._on_open_svg),
+                            self._btn_secondary("Folder", ft.Icons.FOLDER_OPEN, self._on_open_plot_folder),
+                        ],
+                    ),
+                    self.plot_tab_row,
+                    ft.Container(
+                        expand=True,
+                        bgcolor=self.pal["surface"],
+                        border=ft.Border.all(1, self.pal["border"]),
+                        border_radius=ft.BorderRadius.all(8),
+                        clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                        content=self.interactive_viewer,
+                    ),
+                ],
+            ),
+            expand=True,
+        )
+
+        return ft.Row(expand=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, controls=[left_col, right_col])
+
+    def _build_shell(self) -> ft.Control:
+        p = self.pal
+        views = [self._build_arduino_view, self._build_sd_view, self._build_plot_view]
+        self.content_switcher = ft.AnimatedSwitcher(
+            expand=True,
+            transition=ft.AnimatedSwitcherTransition.FADE,
+            duration=220,
+            reverse_duration=160,
+            content=views[self.active_nav](),
+        )
+
+        rail = ft.NavigationRail(
+            selected_index=self.active_nav,
+            label_type=ft.NavigationRailLabelType.ALL,
+            min_width=92,
+            bgcolor=p["header"],
+            destinations=[
+                ft.NavigationRailDestination(
+                    icon=ft.Icons.MEMORY_OUTLINED,
+                    selected_icon=ft.Icons.MEMORY,
+                    label="1. Arduino",
+                ),
+                ft.NavigationRailDestination(
+                    icon=ft.Icons.SD_STORAGE_OUTLINED,
+                    selected_icon=ft.Icons.SD_STORAGE,
+                    label="2. Impor SD",
+                ),
+                ft.NavigationRailDestination(
+                    icon=ft.Icons.MAP_OUTLINED,
+                    selected_icon=ft.Icons.MAP,
+                    label="3. Peta",
+                ),
+            ],
+            on_change=self._on_nav_change,
+        )
+
+        header = ft.Container(
+            bgcolor=p["header"],
+            border=ft.Border(bottom=ft.BorderSide(1, p["border"])),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                controls=[
+                    ft.Row(
+                        spacing=10,
+                        controls=[
+                            ft.Icon(ft.Icons.RADAR, color=p["accent"], size=24),
+                            ft.Column(
+                                spacing=1,
+                                controls=[
+                                    ft.Text("Orbit Dust Monitor Tool", size=15, weight=ft.FontWeight.BOLD, color=p["ink"]),
+                                    self.lbl_top_summary,
+                                ],
+                            ),
+                        ],
+                    ),
+                    ft.Row(
+                        spacing=8,
+                        controls=[
+                            self._btn_secondary("Folder Data", ft.Icons.FOLDER_OPEN, lambda _e: open_in_os(runner.DATA_DIR)),
+                            self._btn_secondary("Log", ft.Icons.DESCRIPTION_OUTLINED, self._open_log_dialog),
+                            self._btn_secondary(
+                                "Mode Terang" if self.theme_mode == "dark" else "Mode Gelap",
+                                ft.Icons.LIGHT_MODE if self.theme_mode == "dark" else ft.Icons.DARK_MODE,
+                                self._on_toggle_theme,
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
+
+        footer = ft.Container(
+            bgcolor=p["header"],
+            border=ft.Border(top=ft.BorderSide(1, p["border"])),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=8),
+            content=ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Row(spacing=10, controls=[ft.Container(expand=True, content=self.status_bar), self.btn_cancel]),
+                    self.lbl_status,
+                ],
+            ),
+        )
+
+        return ft.Column(
+            expand=True,
+            spacing=0,
+            controls=[
+                header,
+                ft.Row(
+                    expand=True,
+                    spacing=0,
+                    controls=[
+                        rail,
+                        ft.VerticalDivider(width=1, color=p["border"]),
+                        ft.Container(expand=True, padding=ft.Padding.all(14), content=self.content_switcher),
+                    ],
+                ),
+                footer,
+            ],
+        )
+
+    # ------------------------------------------------------------------ Splash & Startup
+
+    async def start(self) -> None:
+        self.page.window.maximized = True
+        script_dir = runner.ROOT_DIR / "script"
+        png_path = script_dir / "banner.png"
+        txt_path = script_dir / "banner.txt"
+
+        banner_ctrl: ft.Control | None = None
+        if png_path.is_file():
+            banner_ctrl = ft.Image(src=str(png_path), fit=ft.BoxFit.CONTAIN, width=540)
+        elif txt_path.is_file():
+            txt = txt_path.read_text(encoding="utf-8").strip("\n")
+            if txt.strip():
+                banner_ctrl = ft.Text(txt, font_family="Consolas", size=12, color=self.pal["ink"])
+
+        if banner_ctrl is not None:
+            splash_card = ft.Container(
+                opacity=0.0,
+                animate_opacity=350,
+                bgcolor=self.pal["surface"],
+                border=ft.Border.all(2, self.pal["primary"]),
+                border_radius=ft.BorderRadius.all(14),
+                padding=ft.Padding.all(28),
+                content=ft.Column(
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=14,
+                    controls=[
+                        banner_ctrl,
+                        ft.ProgressBar(width=420, height=6, border_radius=ft.BorderRadius.all(4)),
+                        ft.Text("Memuat Orbit Dust Monitor Tool...", size=12, color=self.pal["muted"]),
+                    ],
+                ),
+            )
+            self.page.controls = [
+                ft.Container(
+                    expand=True,
+                    bgcolor=self.pal["bg"],
+                    alignment=ft.Alignment(0, 0),
+                    content=splash_card,
+                )
+            ]
+            self.page.update()
+            await asyncio.sleep(0.05)
+            splash_card.opacity = 1.0
+            self.page.update()
+            # Non-skippable 5-second splash banner while background data loads
+            refresh_task = asyncio.create_task(self._refresh_all_async())
+            await asyncio.sleep(4.65)
+            splash_card.opacity = 0.0
+            self.page.update()
+            await asyncio.sleep(0.35)
+            self.page.controls = [self._build_shell()]
+            self.page.update()
+            await refresh_task
+            self.page.update()
+        else:
+            self.page.controls = [self._build_shell()]
+            self.page.update()
+            await self._refresh_all_async()
+
+    # ------------------------------------------------------------------ Navigation & Theme
+
+    def _on_nav_change(self, e: ft.ControlEvent) -> None:
+        self.active_nav = int(e.control.selected_index or 0)
+        views = [self._build_arduino_view, self._build_sd_view, self._build_plot_view]
+        self.content_switcher.content = views[self.active_nav]()
+        self.page.update()
+
+    def _on_toggle_theme(self, _e=None) -> None:
+        self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
+        _save_theme_pref(self.theme_mode)
+        self._configure_page_theme()
+        muted = self.pal["muted"]
+        for lbl in (
+            self.lbl_status,
+            self.lbl_top_summary,
+            self.lbl_ard_cli_sub,
+            self.lbl_mon_meta,
+            self.lbl_sd_info,
+            self.lbl_csv_tile_sub,
+            self.lbl_stat_hint,
+            self.lbl_geo_info,
+        ):
+            lbl.color = muted
+        self.lbl_mon_val.color = self.pal["ink"]
+        self.lbl_venv.color = self.pal["accent"] if not self.btn_setup_venv.visible else self.pal["warn"]
+        self.page.controls = [self._build_shell()]
+        self.page.update()
+
+    def _set_busy(self, busy: bool, text: str = "", *, done: bool = False, cancellable: bool = False) -> None:
+        self.busy = busy
+        self.status_bar.value = None if busy else (1.0 if done else 0.0)
+        self.btn_cancel.disabled = not (busy and cancellable)
+        if text:
+            self.lbl_status.value = text
+            self.lbl_status.color = self.pal["accent"] if done else self.pal["muted"]
+        self.page.update()
+
+    def _on_cancel(self, _e=None) -> None:
+        self.stop_event.set()
+        self.lbl_status.value = "Menghentikan proses..."
+        self.lbl_status.color = self.pal["warn"]
+        self.page.update()
+
+    # ------------------------------------------------------------------ Refresh All
+
+    async def _refresh_all_async(self, preferred_wb: str = "", preferred_plot: str = "") -> None:
+        csv_files = await asyncio.to_thread(runner.list_csv_files)
+        self.workbooks = await asyncio.to_thread(runner.list_workbooks)
+        self.plot_dirs = await asyncio.to_thread(runner.list_plot_dirs)
+        ard = await asyncio.to_thread(runner.get_arduino_status)
+        venv_ok = await asyncio.to_thread(runner.check_venv_ready)
+        self.sd_drives = await asyncio.to_thread(runner.detect_sd_drives)
+
+        cli_txt = "Arduino CLI: siap" if ard["cli_ready"] else "Arduino CLI: perlu persiapan"
+        self.lbl_top_summary.value = (
+            f"{cli_txt}   |   CSV: {len(csv_files)}   |   Excel: {len(self.workbooks)}   |   Plot: {len(self.plot_dirs)}"
+        )
+
+        # Arduino state
+        self.boards = ard["boards"]
+        self.room_presets = ard["room_presets"]
+        self.dd_ard_board.options = [ft.dropdown.Option(key=f, text=n) for n, f in self.boards]
+        self.dd_ard_board.value = ard["settings"].get("fqbn") or (self.boards[0][1] if self.boards else None)
+        self.dd_ard_room.options = [
+            ft.dropdown.Option(key=str(i), text=f"{lbl} ({desc})") for i, (_, lbl, desc, _) in enumerate(self.room_presets)
+        ]
+        if not self.dd_ard_room.value and len(self.room_presets) >= 2:
+            self.dd_ard_room.value = "1"
+        if not self.tf_ard_port.value and ard["settings"].get("port"):
+            self.tf_ard_port.value = ard["settings"]["port"]
+        self.tf_ard_warmup.value = str(ard["settings"].get("warmup_s", 180))
+        self.tf_ard_sens.value = str(ard["settings"].get("dust_sensitivity", 170.0))
+        self.tf_ard_interval.value = str(ard["settings"].get("output_interval_ms", 1000))
+        self.lbl_ard_cli_sub.value = (
+            "Status: Siap (arduino-cli, AVR, RTClib, SD terpasang)"
+            if ard["cli_ready"]
+            else "Status: Belum siap - klik untuk memasang otomatis"
+        )
+        cal_rows = []
+        for u in range(1, 5):
+            c = ard["calibrations"].get(u)
+            if not c:
+                cal_rows.append(
+                    ft.DataRow(cells=[ft.DataCell(ft.Text(x, size=11)) for x in (f"Unit {u:02d}", "belum ada", "-", "-", "-")])
+                )
+            else:
+                src = "Pengguna" if c.get("source") == "user" else "Bawaan"
+                cal_rows.append(
+                    ft.DataRow(
+                        cells=[
+                            ft.DataCell(ft.Text(x, size=11))
+                            for x in (f"Unit {u:02d}", src, str(c.get("median_adc", "-")), f"{c.get('voc', 0.0):.4f}", str(c.get("date", "-")))
+                        ]
+                    )
+                )
+        self.tbl_cal.rows = cal_rows
+
+        # SD drives
+        self.dd_sd_drive.options = [ft.dropdown.Option(key=d["path"], text=f"{d['label']} - {d['path']}") for d in self.sd_drives]
+        if self.sd_drives and not self.dd_sd_drive.value:
+            self.dd_sd_drive.value = self.sd_drives[0]["path"]
+            self.lbl_sd_info.value = f"Terdeteksi {len(self.sd_drives)} drive removable."
+        elif not self.sd_drives:
+            self.lbl_sd_info.value = "Belum ada kartu SD terdeteksi otomatis. Colok SD atau klik Pilih Folder."
+
+        # Workbooks & Plot dirs
+        wb_names = [w["name"] for w in self.workbooks]
+        self.dd_workbook.options = [ft.dropdown.Option(n) for n in wb_names]
+        if wb_names:
+            chosen = preferred_wb if preferred_wb in wb_names else (
+                self.dd_workbook.value if self.dd_workbook.value in wb_names else wb_names[0]
+            )
+            self.dd_workbook.value = chosen
+            self.lbl_csv_tile_sub.value = f"{len(wb_names)} workbook tersedia | {len(csv_files)} file CSV"
+        else:
+            chosen = ""
+            self.dd_workbook.value = None
+            self.lbl_csv_tile_sub.value = f"Belum ada workbook. Tersedia {len(csv_files)} CSV, klik untuk gabungkan."
+
+        self.lbl_venv.value = "Pustaka plot: siap" if venv_ok else "Pustaka plot belum siap"
+        self.lbl_venv.color = self.pal["accent"] if venv_ok else self.pal["warn"]
+        self.btn_setup_venv.visible = not venv_ok
+
+        plot_names = [p["name"] for p in self.plot_dirs]
+        self.dd_plot_dir.options = [ft.dropdown.Option(n) for n in plot_names]
+        if plot_names:
+            chosen_plot = preferred_plot if preferred_plot in plot_names else (
+                self.dd_plot_dir.value if self.dd_plot_dir.value in plot_names else plot_names[0]
+            )
+            self.dd_plot_dir.value = chosen_plot
+            self._load_plot_dir(chosen_plot)
+
+        if venv_ok and chosen:
+            await self._load_geometry_async()
+        self.page.update()
+
+    # ------------------------------------------------------------------ Tab 1 Handlers
+
+    def _set_port_from_dd(self, val: str | None) -> None:
+        if val:
+            self.tf_ard_port.value = val
+            self.page.update()
+
+    def _selected_unit_num(self) -> int:
+        try:
+            return int((self.dd_ard_unit.value or "Unit 01").split()[-1])
+        except ValueError:
+            return 1
+
+    async def _refresh_ports_async(self) -> None:
+        self._set_busy(True, "Memindai port COM/USB Arduino...")
+        res = await asyncio.to_thread(runner.list_serial_ports)
+        if not res.get("ok"):
+            self._set_busy(False, "Gagal memindai port.")
+            self._notify(res.get("error", "Gagal memindai port."), error=True)
+            return
+        ports = res.get("ports") or []
+        self.dd_ard_port.options = [ft.dropdown.Option(key=p["address"], text=p["address"]) for p in ports]
+        if ports:
+            likely = [p["address"] for p in ports if p.get("likely")]
+            chosen = likely[0] if likely else ports[0]["address"]
+            self.dd_ard_port.value = chosen
+            self.tf_ard_port.value = chosen
+            self._set_busy(False, f"Terdeteksi {len(ports)} port serial.", done=True)
+        else:
+            self._set_busy(False, "Tidak ada Arduino terdeteksi. Cek kabel USB data.")
+
+    async def _setup_arduino_async(self) -> None:
+        if self.busy:
+            return
+        self._set_busy(True, "Memasang arduino-cli, AVR, RTClib, dan SD...")
+        res = await asyncio.to_thread(runner.run_arduino_setup)
+        self.last_log = res.get("log") or res.get("error") or ""
+        if not res.get("ok"):
+            self._set_busy(False, "Persiapan Arduino CLI gagal.")
+            self._notify(res.get("error", "Persiapan gagal."), error=True)
+            return
+        self._set_busy(False, "Persiapan Arduino CLI selesai.", done=True)
+        await self._refresh_all_async()
+
+    def _on_save_ard_cfg(self, _e=None) -> None:
+        try:
+            warmup = int((self.tf_ard_warmup.value or "180").strip())
+            sens = float((self.tf_ard_sens.value or "170").strip())
+            interval = int((self.tf_ard_interval.value or "1000").strip())
+        except ValueError:
+            self._notify("Warmup, sensitivitas, dan interval harus berupa angka.", error=True)
+            return
+        res = runner.save_arduino_settings(
+            fqbn=self.dd_ard_board.value or "arduino:avr:uno",
+            port=(self.tf_ard_port.value or "").strip(),
+            warmup_s=warmup,
+            dust_sensitivity=sens,
+            output_interval_ms=interval,
+        )
+        if not res.get("ok"):
+            self._notify(res.get("error", "Gagal menyimpan pengaturan."), error=True)
+            return
+        self._notify("Pengaturan Arduino disimpan.")
+        self.page.run_task(self._refresh_all_async)
+
+    def _on_del_cal(self, _e=None) -> None:
+        unit = self._selected_unit_num()
+        res = runner.delete_unit_calibration(unit)
+        if not res.get("ok"):
+            self._notify(res.get("error", "Tidak ada kalibrasi pengguna."), error=True)
+            return
+        self._notify(f"Kalibrasi pengguna Unit {unit:02d} dihapus.")
+        self.page.run_task(self._refresh_all_async)
+
+    async def _calibrate_async(self) -> None:
+        port = (self.tf_ard_port.value or "").strip()
+        if not port:
+            self._notify("Pilih atau ketik port COM/USB Arduino dulu.", error=True)
+            return
+        unit = self._selected_unit_num()
+        warmup = int((self.tf_ard_warmup.value or "180").strip())
+        self.stop_event.clear()
+        self._set_busy(True, f"Kalibrasi Unit {unit:02d} sedang berjalan...", cancellable=True)
+
+        def on_prog(msg: str, pct: float) -> None:
+            self.status_bar.value = max(0.0, min(1.0, pct / 100.0))
+            self.lbl_status.value = msg
+            self.page.update()
+
+        res = await asyncio.to_thread(
+            runner.run_arduino_calibration,
+            unit=unit,
+            port=port,
+            fqbn=self.dd_ard_board.value or "arduino:avr:uno",
+            room_idx=int(self.dd_ard_room.value or "1"),
+            warmup_s=warmup,
+            stop_event=self.stop_event,
+            on_progress=on_prog,
+        )
+        if not res.get("ok"):
+            self._set_busy(False, res.get("error", "Kalibrasi gagal."))
+            if not res.get("cancelled"):
+                self._notify(res.get("error", "Kalibrasi gagal."), error=True)
+            return
+
+        rec = res["record"]
+        self._set_busy(False, f"Kalibrasi Unit {unit:02d} selesai.", done=True)
+        summary = (
+            f"Median ADC: {rec['median_adc']}\n"
+            f"Tegangan terukur: {rec['measured_voltage']:.4f} V\n"
+            f"Tegangan nol (Voc): {rec['voltage']:.4f} V\n"
+            f"Ruangan: {rec['room_label']}"
+        )
+        if res.get("bad"):
+            summary += "\n\nMasalah serius:\n" + "\n".join(res["bad"])
+
+        def save_and_close(_e) -> None:
+            runner.save_unit_calibration(unit, rec)
+            self.page.pop_dialog()
+            self._notify(f"Kalibrasi Unit {unit:02d} disimpan.")
+            self.page.run_task(self._refresh_all_async)
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"Simpan Kalibrasi Unit {unit:02d}?"),
+            content=ft.Text(summary),
+            actions=[
+                ft.OutlinedButton("Batal", style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e: self.page.pop_dialog()),
+                ft.FilledButton("Simpan", style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=save_and_close),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+    async def _upload_async(self) -> None:
+        port = (self.tf_ard_port.value or "").strip()
+        if not port:
+            self._notify("Pilih atau ketik port COM/USB Arduino dulu.", error=True)
+            return
+        unit = self._selected_unit_num()
+        self._set_busy(True, f"Mengompilasi & mengunggah firmware Unit {unit:02d}...")
+        res = await asyncio.to_thread(
+            runner.run_arduino_upload,
+            unit=unit,
+            port=port,
+            fqbn=self.dd_ard_board.value or "arduino:avr:uno",
+        )
+        self.last_log = res.get("log") or res.get("error") or ""
+        if not res.get("ok"):
+            self._set_busy(False, f"Upload Unit {unit:02d} gagal.")
+            self._notify(res.get("error", "Upload gagal."), error=True)
+            return
+        self._set_busy(False, f"SELESAI: Unit {unit:02d} berhasil diunggah (Voc {res['voc']:.4f} V).", done=True)
+        self._notify(f"Unit {unit:02d} berhasil diunggah.")
+
+    def _on_toggle_monitor(self, _e=None) -> None:
+        if self.monitoring:
+            self.stop_event.set()
+            return
+        self.page.run_task(self._monitor_async)
+
+    async def _monitor_async(self) -> None:
+        port = (self.tf_ard_port.value or "").strip()
+        if not port:
+            self._notify("Pilih port COM/USB Arduino terlebih dahulu.", error=True)
+            return
+        self.monitoring = True
+        self.stop_event.clear()
+        self.btn_ard_monitor.content = "Hentikan"
+        self.btn_ard_monitor.icon = ft.Icons.STOP
+        self._set_busy(True, f"Monitor serial aktif di {port}...", cancellable=True)
+
+        def on_row(sec: int, ts: str, uid: str, val: float) -> None:
+            self.lbl_mon_val.value = f"{val:.1f} ug/m3  ({uid})"
+            self.lbl_mon_val.color = self.pal["err"] if val >= 450.0 else self.pal["ink"]
+            self.lbl_mon_meta.value = f"Waktu: {ts}  |  Detik ke-{sec}" + ("  |  JENUH (>450)" if val >= 450 else "")
+            self.mon_meter.value = min(1.0, max(0.0, val / 500.0))
+            self.mon_rows.insert(0, (sec, ts, uid, val))
+            self.mon_rows = self.mon_rows[:40]
+            self.tbl_mon.rows = [
+                ft.DataRow(cells=[ft.DataCell(ft.Text(str(x), size=11)) for x in (r[0], r[1], r[2], f"{r[3]:.1f}")])
+                for r in self.mon_rows
+            ]
+            self.page.update()
+
+        def on_note(msg: str) -> None:
+            self.lbl_status.value = msg
+            self.lbl_status.color = self.pal["warn"]
+            self.page.update()
+
+        res = await asyncio.to_thread(
+            runner.stream_arduino_monitor,
+            port=port,
+            fqbn=self.dd_ard_board.value or "arduino:avr:uno",
+            stop_event=self.stop_event,
+            on_row=on_row,
+            on_note=on_note,
+        )
+        self.monitoring = False
+        self.btn_ard_monitor.content = "Monitor"
+        self.btn_ard_monitor.icon = ft.Icons.SENSORS
+        if not res.get("ok"):
+            self._set_busy(False, res.get("error", "Monitor terputus."))
+            self._notify(res.get("error", "Monitor serial gagal."), error=True)
+            return
+        self._set_busy(False, "Monitor serial dihentikan.")
+
+    # ------------------------------------------------------------------ Tab 2 Handlers
+
+    def _on_refresh_sd(self, _e=None) -> None:
+        self.sd_drives = runner.detect_sd_drives()
+        self.dd_sd_drive.options = [ft.dropdown.Option(key=d["path"], text=f"{d['label']} - {d['path']}") for d in self.sd_drives]
+        if self.sd_drives:
+            self.dd_sd_drive.value = self.sd_drives[0]["path"]
+            self.page.run_task(self._scan_sd_async)
+        else:
+            self.dd_sd_drive.value = None
+            self.lbl_sd_info.value = "Belum ada kartu SD terdeteksi. Gunakan Pilih Folder."
+            self.page.update()
+
+    async def _browse_sd_async(self) -> None:
+        chosen = await self.file_picker.get_directory_path(dialog_title="Pilih Folder Kartu SD")
+        if chosen:
+            existing_keys = {o.key for o in (self.dd_sd_drive.options or [])}
+            if chosen not in existing_keys:
+                self.dd_sd_drive.options.append(ft.dropdown.Option(key=chosen, text=chosen))
+            self.dd_sd_drive.value = chosen
+            await self._scan_sd_async()
+
+    async def _scan_sd_async(self) -> None:
+        folder = self.dd_sd_drive.value or ""
+        if not folder:
+            return
+        self._set_busy(True, f"Memindai file CSV logger di {folder}...")
+        res = await asyncio.to_thread(runner.scan_sd_folder, folder)
+        self.sd_files = res.get("files") or [] if res.get("ok") else []
+        self.tbl_sd.rows = [
+            ft.DataRow(
+                cells=[
+                    ft.DataCell(ft.Text(f["name"], size=12)),
+                    ft.DataCell(ft.Text(f["unit"], size=12)),
+                    ft.DataCell(ft.Text(f"{f['size'] / 1024.0:.1f} KB", size=12)),
+                ]
+            )
+            for f in self.sd_files
+        ]
+        if self.sd_files:
+            self.lbl_sd_info.value = f"Ditemukan {len(self.sd_files)} file CSV logger di {folder}."
+            self._set_busy(False, f"Ditemukan {len(self.sd_files)} file CSV siap disalin.", done=True)
+        else:
+            self.lbl_sd_info.value = res.get("error") or f"Tidak ditemukan file CSV logger di {folder}."
+            self._set_busy(False, "Tidak ditemukan file CSV logger.")
+
+    async def _copy_sd_async(self) -> None:
+        if not self.sd_files:
+            self._notify("Pindai kartu SD atau pilih folder berisi CSV terlebih dahulu.", error=True)
+            return
+        self._set_busy(True, f"Menyalin {len(self.sd_files)} file CSV ke data/csv_data...")
+        res = await asyncio.to_thread(runner.copy_sd_csvs, [f["path"] for f in self.sd_files])
+        msg = f"Impor selesai: {len(res['copied'])} baru, {len(res['renamed'])} nama baru, {len(res['skipped'])} identik."
+        self.last_log = msg
+        self._set_busy(False, msg, done=res["ok"])
+        self._notify(msg, error=not res["ok"])
+        await self._refresh_all_async()
+
+    # ------------------------------------------------------------------ Tab 3 Handlers (Session Picker, Floating Grid, Plot)
+
+    async def _setup_venv_async(self) -> None:
+        self._set_busy(True, "Menyiapkan pustaka plot (openpyxl, matplotlib, numpy)...")
+        ok, msg = await asyncio.to_thread(runner.ensure_venv_ready)
+        self._set_busy(False, msg, done=ok)
+        self._notify(msg, error=not ok)
+        await self._refresh_all_async()
+
+    async def _load_geometry_async(self) -> None:
+        wb = self.dd_workbook.value or ""
+        if not wb:
+            return
+        res = await asyncio.to_thread(runner.read_excel_geometry, wb)
+        if not res.get("ok"):
+            self.lbl_geo_info.value = res.get("error", "Gagal baca Excel.")
+            self.lbl_geo_info.color = self.pal["err"]
+            self.page.update()
+            return
+        area = res.get("area", {})
+        for k, tf in self.tf_geo.items():
+            val = area.get(k)
+            if k in ("Dust_Source_W_m", "Dust_Source_H_m"):
+                tf.value = "0" if val is None else f"{val:g}"
+            else:
+                tf.value = "" if val is None else str(val)
+        sw = float(area.get("Dust_Source_W_m") or 0.0)
+        sh = float(area.get("Dust_Source_H_m") or 0.0)
+        self.source_mode = "Area" if (sw > 0 and sh > 0) else "Titik"
+        sensors = res.get("sensors", {})
+        for u, (tx, ty) in self.tf_units.items():
+            c = sensors.get(u, {})
+            tx.value = "" if c.get("X_m") is None else str(c["X_m"])
+            ty.value = "" if c.get("Y_m") is None else str(c["Y_m"])
+        self.lbl_geo_info.value = "Koordinat dimuat dari Excel."
+        self.lbl_geo_info.color = self.pal["accent"]
+        self.page.update()
+
+    def _collect_geometry(self) -> dict[str, Any]:
+        def _num(raw: str | None) -> float | None:
+            txt = (raw or "").strip()
+            return None if not txt else float(txt)
+
+        area = {k: _num(tf.value) for k, tf in self.tf_geo.items()}
+        if self.source_mode != "Area":
+            area["Dust_Source_W_m"] = 0.0
+            area["Dust_Source_H_m"] = 0.0
+        sensors = {u: {"X_m": _num(tx.value), "Y_m": _num(ty.value)} for u, (tx, ty) in self.tf_units.items()}
+        return {"area": area, "sensors": sensors}
+
+    async def _save_geo_async(self) -> bool:
+        wb = self.dd_workbook.value or ""
+        if not wb:
+            self._notify("Pilih atau buat workbook Excel terlebih dahulu.", error=True)
+            return False
+        try:
+            payload = self._collect_geometry()
+        except ValueError:
+            self._notify("Pastikan semua koordinat berupa angka valid.", error=True)
+            return False
+        self._set_busy(True, "Menyimpan koordinat ke Excel...")
+        res = await asyncio.to_thread(runner.save_excel_geometry, wb, payload)
+        if not res.get("ok"):
+            self._set_busy(False, "Gagal menyimpan koordinat.")
+            self._notify(res.get("error", "Gagal menyimpan."), error=True)
+            return False
+        self.lbl_geo_info.value = "Tersimpan ke Excel."
+        self.lbl_geo_info.color = self.pal["accent"]
+        self._set_busy(False, "Koordinat tersimpan ke Excel.", done=True)
+        return True
+
+    async def _open_session_picker_async(self) -> None:
+        if self.busy:
+            return
+        self._set_busy(True, "Memindai tanggal & sesi beririsan di data/csv_data...")
+        res = await asyncio.to_thread(runner.list_csv_sessions)
+        self._set_busy(False, "SIAP")
+        if not res.get("ok"):
+            self._notify(res.get("error", "Gagal memindai sesi CSV."), error=True)
+            return
+        sessions = res.get("sessions") or []
+        if not sessions:
+            self._notify("Tidak ditemukan sesi beririsan di 4 alat.", error=True)
+            return
+
+        selected_idx = {"val": sessions[0]["index"]}
+        tbl_files = ft.DataTable(
+            column_spacing=14,
+            heading_row_height=30,
+            data_row_min_height=28,
+            data_row_max_height=30,
+            columns=[
+                ft.DataColumn(ft.Text("Unit", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("File CSV", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Timestamp File", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Timestamp Beririsan", size=11, weight=ft.FontWeight.W_600)),
+            ],
+            rows=[],
+        )
+
+        def populate_files(sess: dict[str, Any]) -> None:
+            selected_idx["val"] = sess["index"]
+            rows = []
+            for f in sess["files"]:
+                fspan = f"{f['start'][11:]} - {f['end'][11:]}" if f["start"][:10] == f["end"][:10] else f"{f['start']} - {f['end']}"
+                ospan = (
+                    f"{f['overlap_start'][11:]} - {f['overlap_end'][11:]}"
+                    if f["overlap_start"][:10] == f["overlap_end"][:10]
+                    else f"{f['overlap_start']} - {f['overlap_end']}"
+                )
+                rows.append(
+                    ft.DataRow(cells=[ft.DataCell(ft.Text(x, size=11)) for x in (f["unit_id"], f["name"], fspan, ospan)])
+                )
+            tbl_files.rows = rows
+            self.page.update()
+
+        sess_tiles = ft.Column(
+            spacing=6,
+            controls=[
+                ft.Container(
+                    bgcolor=self.pal["header"],
+                    border=ft.Border.all(1, self.pal["border"]),
+                    border_radius=ft.BorderRadius.all(8),
+                    ink=True,
+                    on_click=lambda _e, s=s: populate_files(s),
+                    content=ft.ListTile(
+                        dense=True,
+                        leading=ft.Icon(ft.Icons.EVENT_AVAILABLE, color=self.pal["accent"], size=18),
+                        title=ft.Text(f"Sesi #{s['index']}  |  Tanggal {s['date']}", size=12, weight=ft.FontWeight.W_600),
+                        subtitle=ft.Text(f"Irisan: {s['time_range']}  ({s['duration_s']} detik)", size=11),
+                        trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18),
+                    ),
+                )
+                for s in sessions
+            ],
+        )
+        populate_files(sessions[0])
+
+        async def do_export(idx: int) -> None:
+            self.page.pop_dialog()
+            self._set_busy(True, f"Menggabungkan {'semua file' if idx == 0 else f'sesi #{idx}'} ke Excel...")
+            b_res = await asyncio.to_thread(runner.build_excel_from_csv, False, idx)
+            self.last_log = (b_res.get("stdout") or "") + "\n" + (b_res.get("stderr") or "")
+            if not b_res.get("ok"):
+                self._set_busy(False, "Gagal membuat Excel.")
+                self._notify(b_res.get("stderr") or "Gagal membuat Excel.", error=True)
+                return
+            wb_name = b_res.get("workbook_name") or ""
+            self._set_busy(False, f"Excel siap: {wb_name}", done=True)
+            self._notify(f"Workbook dibuat: {wb_name}")
+            await self._refresh_all_async(preferred_wb=wb_name)
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Pilih Sesi Pengambilan Data (4 Alat)", size=15, weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                width=720,
+                height=420,
+                content=ft.Column(
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=[
+                        ft.Text(f"Ditemukan {len(sessions)} sesi beririsan dari {res.get('total_csvs', 0)} file CSV.", size=12),
+                        sess_tiles,
+                        ft.Divider(height=1),
+                        ft.Text("Detail File CSV & Timestamp Beririsan:", size=12, weight=ft.FontWeight.W_600),
+                        tbl_files,
+                    ],
+                ),
+            ),
+            actions=[
+                self._btn_secondary("Export Semua File", None, lambda _e: self.page.run_task(do_export, 0)),
+                self._btn_primary("Export Sesi Terpilih", ft.Icons.CHECK, lambda _e: self.page.run_task(do_export, selected_idx["val"])),
+                self._btn_secondary("Batal", None, lambda _e: self.page.pop_dialog()),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+    def _ensure_positions_populated(self) -> tuple[float, float]:
+        try:
+            ax = float(self.tf_geo["Area_X_m"].value or 0)
+            if not math.isfinite(ax) or ax <= 0:
+                raise ValueError
+        except ValueError:
+            ax = 10.0
+            self.tf_geo["Area_X_m"].value = "10"
+        try:
+            ay = float(self.tf_geo["Area_Y_m"].value or 0)
+            if not math.isfinite(ay) or ay <= 0:
+                raise ValueError
+        except ValueError:
+            ay = 10.0
+            self.tf_geo["Area_Y_m"].value = "10"
+
+        if not (self.tf_geo["Dust_Source_X_m"].value or "").strip():
+            self.tf_geo["Dust_Source_X_m"].value = f"{round(ax * 0.5, 2):g}"
+        if not (self.tf_geo["Dust_Source_Y_m"].value or "").strip():
+            self.tf_geo["Dust_Source_Y_m"].value = f"{round(ay * 0.5, 2):g}"
+        defaults = {
+            "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
+            "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
+            "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
+            "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
+        }
+        for u, (dx, dy) in defaults.items():
+            tx, ty = self.tf_units[u]
+            if not (tx.value or "").strip():
+                tx.value = f"{dx:g}"
+            if not (ty.value or "").strip():
+                ty.value = f"{dy:g}"
+        return ax, ay
+
+    def _open_grid_dialog(self) -> None:
+        self._ensure_positions_populated()
+        grid_w, grid_h = 560.0, 410.0
+        pad = 32.0
+        active_target = {"key": None}
+        lbl_grid_status = ft.Text(
+            "Seret titik U1-U4 / Sumber di grid, atau klik item di kiri lalu klik grid.",
+            size=11,
+            color=self.pal["muted"],
+        )
+        stack_holder = ft.Container(width=grid_w, height=grid_h)
+        pal_col = ft.Column(spacing=6, width=180)
+
+        # Dedicated dialog TextFields (avoids mounting same Control in both Tab 3 and Dialog)
+        dlg_ax = ft.TextField(label="Area X (m)", value=self.tf_geo["Area_X_m"].value, dense=True, width=95)
+        dlg_ay = ft.TextField(label="Area Y (m)", value=self.tf_geo["Area_Y_m"].value, dense=True, width=95)
+        dlg_sw = ft.TextField(label="Lebar (m)", value=self.tf_geo["Dust_Source_W_m"].value, dense=True, width=95)
+        dlg_sh = ft.TextField(label="Panjang (m)", value=self.tf_geo["Dust_Source_H_m"].value, dense=True, width=95)
+
+        def _sync_from_dialog() -> None:
+            self.tf_geo["Area_X_m"].value = dlg_ax.value
+            self.tf_geo["Area_Y_m"].value = dlg_ay.value
+            self.tf_geo["Dust_Source_W_m"].value = dlg_sw.value
+            self.tf_geo["Dust_Source_H_m"].value = dlg_sh.value
+
+        def get_area() -> tuple[float, float]:
+            try:
+                ax = float(dlg_ax.value or 10)
+                ay = float(dlg_ay.value or 10)
+                if math.isfinite(ax) and math.isfinite(ay) and ax > 0 and ay > 0:
+                    return ax, ay
+            except ValueError:
+                pass
+            return 10.0, 10.0
+
+        def clamp_inside() -> None:
+            _sync_from_dialog()
+            ax, ay = get_area()
+            defaults = {
+                "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
+                "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
+                "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
+                "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
+            }
+            try:
+                sx, sy = float(self.tf_geo["Dust_Source_X_m"].value or 0), float(self.tf_geo["Dust_Source_Y_m"].value or 0)
+                if not (0 <= sx <= ax and 0 <= sy <= ay):
+                    self.tf_geo["Dust_Source_X_m"].value = f"{round(ax * 0.5, 2):g}"
+                    self.tf_geo["Dust_Source_Y_m"].value = f"{round(ay * 0.5, 2):g}"
+            except ValueError:
+                pass
+            for u, (dx, dy) in defaults.items():
+                tx, ty = self.tf_units[u]
+                try:
+                    ux, uy = float(tx.value or 0), float(ty.value or 0)
+                except ValueError:
+                    ux, uy = -1.0, -1.0
+                if not (0 <= ux <= ax and 0 <= uy <= ay):
+                    tx.value = f"{dx:g}"
+                    ty.value = f"{dy:g}"
+            rebuild_grid()
+
+        def snap_val(val: float, ax: float, ay: float) -> float:
+            step = (0.1 if min(ax, ay) <= 3.0 else 0.5) if self.snap_grid else 0.1
+            return round(round(val / step) * step, 2)
+
+        def rebuild_grid() -> None:
+            _sync_from_dialog()
+            ax, ay = get_area()
+            p = self.pal
+            usable_w, usable_h = grid_w - 2 * pad, grid_h - 2 * pad
+            scale = min(usable_w / ax, usable_h / ay)
+            ox = pad + (usable_w - ax * scale) / 2.0
+            oy = pad + (usable_h - ay * scale) / 2.0
+
+            def to_px(x: float, y: float) -> tuple[float, float]:
+                return ox + x * scale, oy + (ay - y) * scale
+
+            def to_world(px: float, py: float) -> tuple[float, float]:
+                wx = max(0.0, min(ax, (px - ox) / max(scale, 1e-6)))
+                wy = max(0.0, min(ay, ay - (py - oy) / max(scale, 1e-6)))
+                return snap_val(wx, ax, ay), snap_val(wy, ax, ay)
+
+            def set_pos(key: str, wx: float, wy: float) -> None:
+                if key == "SOURCE":
+                    self.tf_geo["Dust_Source_X_m"].value = f"{wx:g}"
+                    self.tf_geo["Dust_Source_Y_m"].value = f"{wy:g}"
+                else:
+                    tx, ty = self.tf_units[key]
+                    tx.value = f"{wx:g}"
+                    ty.value = f"{wy:g}"
+                lbl_grid_status.value = f"Posisi {key}: ({wx:g}, {wy:g}) m"
+                rebuild_grid()
+
+            def on_bg_tap(e: ft.TapEvent) -> None:
+                if active_target["key"] and e.local_position is not None:
+                    wx, wy = to_world(e.local_position.x, e.local_position.y)
+                    k = active_target["key"]
+                    active_target["key"] = None
+                    set_pos(k, wx, wy)
+
+            controls: list[ft.Control] = [
+                ft.GestureDetector(
+                    on_tap_down=on_bg_tap,
+                    content=ft.Container(
+                        width=grid_w,
+                        height=grid_h,
+                        bgcolor=p["surface"],
+                        border=ft.Border.all(1, p["border"]),
+                        border_radius=ft.BorderRadius.all(8),
+                    ),
+                ),
+            ]
+
+            # Subtle interior grid lines
+            step = 1.0 if max(ax, ay) <= 15 else (2.0 if max(ax, ay) <= 30 else 5.0)
+            gx = step
+            while gx < ax:
+                px_x, _ = to_px(gx, 0)
+                controls.append(
+                    ft.Container(left=px_x, top=oy, width=1, height=ay * scale, bgcolor=p["grid"], ignore_interactions=True)
+                )
+                gx += step
+            gy = step
+            while gy < ay:
+                _, px_y = to_px(0, gy)
+                controls.append(
+                    ft.Container(left=ox, top=px_y, width=ax * scale, height=1, bgcolor=p["grid"], ignore_interactions=True)
+                )
+                gy += step
+
+            # Area boundary box & axis labels
+            controls.extend(
+                [
+                    ft.Container(
+                        left=ox,
+                        top=oy,
+                        width=ax * scale,
+                        height=ay * scale,
+                        border=ft.Border.all(1.5, p["ink"]),
+                        bgcolor=ft.Colors.with_opacity(0.03, p["primary"]),
+                        ignore_interactions=True,
+                    ),
+                    ft.Container(left=ox, top=oy + ay * scale + 4, content=ft.Text("0", size=10, color=p["muted"])),
+                    ft.Container(left=ox + ax * scale - 24, top=oy + ay * scale + 4, content=ft.Text(f"{ax:g}m", size=10, color=p["muted"])),
+                    ft.Container(left=max(2, ox - 28), top=oy - 6, content=ft.Text(f"{ay:g}m", size=10, color=p["muted"])),
+                ]
+            )
+
+            # Source marker (Point or Area + resize handle)
+            try:
+                sx = float(self.tf_geo["Dust_Source_X_m"].value or ax * 0.5)
+                sy = float(self.tf_geo["Dust_Source_Y_m"].value or ay * 0.5)
+            except ValueError:
+                sx, sy = ax * 0.5, ay * 0.5
+            try:
+                sw = max(0.0, float(dlg_sw.value or 0))
+                sh = max(0.0, float(dlg_sh.value or 0))
+            except ValueError:
+                sw, sh = 0.0, 0.0
+            spx, spy = to_px(sx, sy)
+
+            if self.source_mode == "Area" and sw > 0 and sh > 0:
+                rx0, ry0 = to_px(sx - sw / 2.0, sy + sh / 2.0)
+                rw_px, rh_px = max(8.0, sw * scale), max(8.0, sh * scale)
+                controls.append(
+                    ft.Container(
+                        left=rx0,
+                        top=ry0,
+                        width=rw_px,
+                        height=rh_px,
+                        bgcolor=ft.Colors.with_opacity(0.22, p["err"]),
+                        border=ft.Border.all(2, p["err"]),
+                        border_radius=ft.BorderRadius.all(4),
+                        ignore_interactions=True,
+                    )
+                )
+
+                def on_resize_area(e: ft.DragUpdateEvent) -> None:
+                    if e.local_delta is None:
+                        return
+                    cur_w = max(0.1, float(dlg_sw.value or 1.0))
+                    cur_h = max(0.1, float(dlg_sh.value or 1.0))
+                    new_w = max(0.2, min(ax, snap_val(cur_w + (2.0 * e.local_delta.x) / max(scale, 1e-6), ax, ay)))
+                    new_h = max(0.2, min(ay, snap_val(cur_h + (2.0 * e.local_delta.y) / max(scale, 1e-6), ax, ay)))
+                    dlg_sw.value = f"{new_w:g}"
+                    dlg_sh.value = f"{new_h:g}"
+                    lbl_grid_status.value = f"Ukuran Area Sumber: {new_w:g} x {new_h:g} m"
+                    rebuild_grid()
+
+                controls.append(
+                    ft.Container(
+                        left=rx0 + rw_px - 7,
+                        top=ry0 + rh_px - 7,
+                        content=ft.GestureDetector(
+                            mouse_cursor=ft.MouseCursor.RESIZE_UP_LEFT_DOWN_RIGHT,
+                            on_pan_update=on_resize_area,
+                            content=ft.Container(
+                                width=14,
+                                height=14,
+                                bgcolor=p["err"],
+                                border=ft.Border.all(1.5, "#FFFFFF"),
+                                border_radius=ft.BorderRadius.all(3),
+                                tooltip="Seret untuk ubah ukuran Area Sumber",
+                            ),
+                        ),
+                    )
+                )
+
+            def on_drag(key: str, e: ft.DragUpdateEvent) -> None:
+                if e.local_delta is None:
+                    return
+                if key == "SOURCE":
+                    cx, cy = float(self.tf_geo["Dust_Source_X_m"].value or 0), float(self.tf_geo["Dust_Source_Y_m"].value or 0)
+                else:
+                    tx, ty = self.tf_units[key]
+                    cx, cy = float(tx.value or 0), float(ty.value or 0)
+                cpx, cpy = to_px(cx, cy)
+                wx, wy = to_world(cpx + e.local_delta.x, cpy + e.local_delta.y)
+                set_pos(key, wx, wy)
+
+            controls.append(
+                ft.Container(
+                    left=spx - 14,
+                    top=spy - 14,
+                    content=ft.GestureDetector(
+                        mouse_cursor=ft.MouseCursor.MOVE,
+                        on_pan_update=lambda e: on_drag("SOURCE", e),
+                        content=ft.Container(
+                            width=28,
+                            height=28,
+                            bgcolor=p["err"],
+                            border=ft.Border.all(2, "#FFFFFF"),
+                            border_radius=ft.BorderRadius.all(14),
+                            alignment=ft.Alignment(0, 0),
+                            tooltip=f"Sumber ({sx:g}, {sy:g})",
+                            content=ft.Icon(ft.Icons.CLOSE, size=14, color="#FFFFFF"),
+                        ),
+                    ),
+                )
+            )
+
+            # Unit 01..04 markers
+            for u in UNIT_IDS:
+                tx, ty = self.tf_units[u]
+                ux, uy = float(tx.value or 0), float(ty.value or 0)
+                upx, upy = to_px(ux, uy)
+                short = u.replace("Unit 0", "U")
+                col = p["primary"] if self.cb_units[u].value else p["muted"]
+                controls.append(
+                    ft.Container(
+                        left=upx - 15,
+                        top=upy - 15,
+                        content=ft.GestureDetector(
+                            mouse_cursor=ft.MouseCursor.MOVE,
+                            on_pan_update=lambda e, unit=u: on_drag(unit, e),
+                            content=ft.Container(
+                                width=30,
+                                height=30,
+                                bgcolor=col,
+                                border=ft.Border.all(2, "#FFFFFF"),
+                                border_radius=ft.BorderRadius.all(15),
+                                alignment=ft.Alignment(0, 0),
+                                tooltip=f"{u} ({ux:g}, {uy:g}) m",
+                                content=ft.Text(short, size=10, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                            ),
+                        ),
+                    )
+                )
+
+            stack_holder.content = ft.Stack(width=grid_w, height=grid_h, controls=controls)
+
+            # Left palette buttons
+            pal_items = []
+            for key, title in (
+                ("SOURCE", f"Sumber ({sx:g}, {sy:g})"),
+                *[(u, f"{u} ({self.tf_units[u][0].value}, {self.tf_units[u][1].value})") for u in UNIT_IDS],
+            ):
+                is_act = active_target["key"] == key
+                btn = (
+                    ft.FilledButton(content=title, style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e, k=key: toggle_pal(k))
+                    if is_act
+                    else ft.OutlinedButton(content=title, style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e, k=key: toggle_pal(k))
+                )
+                pal_items.append(btn)
+            pal_col.controls = [
+                ft.Text("Pilih & Tempatkan", size=12, weight=ft.FontWeight.W_600),
+                ft.Text("Klik lalu klik lokasi di grid", size=10, color=p["muted"]),
+                *pal_items,
+            ]
+            self.page.update()
+
+        def toggle_pal(key: str) -> None:
+            active_target["key"] = None if active_target["key"] == key else key
+            if active_target["key"]:
+                lbl_grid_status.value = f"Klik lokasi di grid untuk menempatkan {key}."
+            rebuild_grid()
+
+        dd_src_mode = ft.Dropdown(
+            label="Bentuk Sumber",
+            value=self.source_mode,
+            dense=True,
+            width=140,
+            options=[ft.dropdown.Option("Titik"), ft.dropdown.Option("Area")],
+            on_select=lambda e: _set_src_mode(e.control.value or "Titik"),
+        )
+        size_row = ft.Row(
+            visible=self.source_mode == "Area",
+            spacing=6,
+            controls=[
+                dlg_sw,
+                dlg_sh,
+                self._btn_secondary("Terapkan Ukuran", None, lambda _e: rebuild_grid()),
+            ],
+        )
+        cb_snap = ft.Checkbox(
+            label="Snap grid",
+            value=self.snap_grid,
+            on_change=lambda e: setattr(self, "snap_grid", bool(e.control.value)),
+        )
+
+        def _set_src_mode(val: str) -> None:
+            self.source_mode = val
+            if val == "Area":
+                if float(dlg_sw.value or 0) <= 0:
+                    dlg_sw.value = "1"
+                if float(dlg_sh.value or 0) <= 0:
+                    dlg_sh.value = "1"
+                size_row.visible = True
+            else:
+                dlg_sw.value = "0"
+                dlg_sh.value = "0"
+                size_row.visible = False
+            rebuild_grid()
+
+        def _reset_defaults(_e=None) -> None:
+            ax, ay = get_area()
+            self.tf_geo["Dust_Source_X_m"].value = f"{round(ax * 0.5, 2):g}"
+            self.tf_geo["Dust_Source_Y_m"].value = f"{round(ay * 0.5, 2):g}"
+            for u, (dx, dy) in {
+                "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
+                "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
+                "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
+                "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
+            }.items():
+                self.tf_units[u][0].value = f"{dx:g}"
+                self.tf_units[u][1].value = f"{dy:g}"
+            rebuild_grid()
+
+        clamp_inside()
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Atur Posisi Sensor & Sumber Debu (Grid Interaktif)", size=15, weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                width=780,
+                height=540,
+                content=ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Row(
+                            spacing=8,
+                            controls=[
+                                dlg_ax,
+                                dlg_ay,
+                                self._btn_secondary("Terapkan & Masuk Area", ft.Icons.FIT_SCREEN, lambda _e: clamp_inside()),
+                                self._btn_secondary("Tata Default", ft.Icons.GRID_VIEW, _reset_defaults),
+                                cb_snap,
+                            ],
+                        ),
+                        ft.Row(spacing=8, controls=[dd_src_mode, size_row]),
+                        ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.START, controls=[pal_col, stack_holder]),
+                        lbl_grid_status,
+                    ],
+                ),
+            ),
+            actions=[
+                self._btn_secondary("Simpan ke Excel", ft.Icons.SAVE, lambda _e: self.page.run_task(self._save_geo_async)),
+                self._btn_primary("Selesai", ft.Icons.CHECK, lambda _e: (self.page.pop_dialog(), self.page.update())),
+            ],
+        )
+        self.page.show_dialog(dlg)
+
+    def _on_stat_change(self, _e=None) -> None:
+        key = self.dd_stat.value or "median"
+        for k, _, desc in STAT_CHOICES:
+            if k == key:
+                self.lbl_stat_hint.value = desc
+                self.page.update()
+                return
+
+    async def _run_plot_async(self) -> None:
+        wb = self.dd_workbook.value or ""
+        if not wb:
+            self._notify("Pilih workbook Excel terlebih dahulu.", error=True)
+            return
+        if not await self._save_geo_async():
+            return
+        try:
+            gc = int((self.tf_grid_cells.value or "60").strip())
+            cr = float((self.tf_core_radius.value or "1.0").strip())
+            dr = (self.tf_decay_exp.value or "").strip()
+            de = None if not dr else float(dr)
+        except ValueError:
+            self._notify("Periksa angka pada Opsi Lanjutan Model.", error=True)
+            return
+
+        stat = self.dd_stat.value or "median"
+        win_m = int(self.dd_win.value or "0")
+        opts = {
+            "grid_cells": gc,
+            "core_radius": cr,
+            "decay_exponent": de,
+            "exclude_units": [u for u, cb in self.cb_units.items() if not cb.value],
+            "statistic": stat,
+            "window_minutes": win_m,
+            "generate_previews": True,
+        }
+        win_txt = f"per {win_m} menit" if win_m > 0 else "keseluruhan data"
+        self._set_busy(True, f"Membuat peta kontur ({stat}, {win_txt})...")
+        res = await asyncio.to_thread(runner.run_main_script, wb, opts)
+        if not res.get("ok"):
+            self._set_busy(False, "Pembuatan plot gagal.")
+            self.last_log = res.get("error") or res.get("stderr") or ""
+            self._notify(self.last_log[:220] or "Gagal menjalankan main.py.", error=True)
+            return
+        out_name = res.get("output_dir_name", "")
+        self.last_log = res.get("stdout") or ""
+        self._set_busy(False, f"SELESAI: hasil tersimpan di data/plot/{out_name}", done=True)
+        self._notify(f"Plot selesai: data/plot/{out_name}")
+        await self._refresh_all_async(preferred_wb=wb, preferred_plot=out_name)
+
+    # ------------------------------------------------------------------ Preview Viewer
+
+    def _discover_segments(self, plot_dir_name: str) -> list[tuple[str, str]]:
+        folder = runner.PLOT_DIR / plot_dir_name
+        if not folder.is_dir():
+            return [("", "Keseluruhan")]
+        svgs = sorted(p.stem for p in folder.glob("dust_map_2d*.svg"))
+        segs: list[tuple[str, str]] = []
+        for stem in svgs:
+            suffix = stem[len("dust_map_2d"):]
+            if not suffix:
+                segs.append(("", "Keseluruhan"))
+            else:
+                parts = suffix.lstrip("_").split("_")
+                if len(parts) == 3 and len(parts[1]) == 6 and len(parts[2]) == 6:
+                    t1 = f"{parts[1][:2]}:{parts[1][2:4]}:{parts[1][4:]}"
+                    t2 = f"{parts[2][:2]}:{parts[2][2:4]}:{parts[2][4:]}"
+                    segs.append((suffix, f"Segmen {parts[0]} ({t1}-{t2})"))
+                else:
+                    segs.append((suffix, f"Segmen {suffix.lstrip('_')}"))
+        return segs or [("", "Keseluruhan")]
+
+    def _load_plot_dir(self, plot_dir_name: str) -> None:
+        self.plot_segments = self._discover_segments(plot_dir_name)
+        self.dd_plot_seg.options = [ft.dropdown.Option(key=s, text=lbl) for s, lbl in self.plot_segments]
+        self.dd_plot_seg.value = self.plot_segments[0][0]
+        self._render_preview()
+
+    def _switch_plot_tab(self, key: str) -> None:
+        self.active_plot_tab = key
+        self.plot_tab_row.controls = [
+            ft.FilledButton(content=title, style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e, k=k: self._switch_plot_tab(k))
+            if k == self.active_plot_tab
+            else ft.OutlinedButton(content=title, style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e, k=k: self._switch_plot_tab(k))
+            for k, title in PLOT_TABS
+        ]
+        self._render_preview()
+
+    def _render_preview(self) -> None:
+        plot_dir = self.dd_plot_dir.value or ""
+        if not plot_dir:
+            return
+        suffix = "" if self.active_plot_tab == "dust_readings_3d_lines" else (self.dd_plot_seg.value or "")
+        stem = f"{self.active_plot_tab}{suffix}"
+        png_path = runner.PLOT_DIR / plot_dir / ".preview" / f"{stem}.png"
+        svg_path = runner.PLOT_DIR / plot_dir / f"{stem}.svg"
+        target = png_path if png_path.is_file() else (svg_path if svg_path.is_file() else None)
+        if target is not None:
+            self.preview_img_holder.content = ft.Image(src=str(target), fit=ft.BoxFit.CONTAIN)
+        else:
+            self.preview_img_holder.content = ft.Text(
+                f"File {stem}.svg belum tersedia.\nKlik MULAI untuk membuat peta.",
+                color=self.pal["muted"],
+            )
+        self.page.update()
+
+    async def _zoom_preview_async(self, factor: float) -> None:
+        await self.interactive_viewer.zoom(factor)
+
+    async def _reset_preview_async(self) -> None:
+        await self.interactive_viewer.reset(200)
+
+    def _on_open_svg(self, _e=None) -> None:
+        plot_dir = self.dd_plot_dir.value or ""
+        if not plot_dir:
+            return
+        suffix = "" if self.active_plot_tab == "dust_readings_3d_lines" else (self.dd_plot_seg.value or "")
+        svg_path = runner.PLOT_DIR / plot_dir / f"{self.active_plot_tab}{suffix}.svg"
+        if svg_path.is_file():
+            open_in_os(svg_path)
+        else:
+            self._notify(f"File {svg_path.name} tidak ditemukan.", error=True)
+
+    def _on_open_plot_folder(self, _e=None) -> None:
+        plot_dir = self.dd_plot_dir.value or ""
+        open_in_os(runner.PLOT_DIR / plot_dir if plot_dir else runner.PLOT_DIR)
+
+    def _open_log_dialog(self, _e=None) -> None:
+        dlg = ft.AlertDialog(
+            title=ft.Text("Log & Ringkasan Aktivitas", size=15, weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                width=560,
+                height=300,
+                content=ft.Column([ft.Text(self.last_log, font_family="Consolas", size=11, selectable=True)], scroll=ft.ScrollMode.AUTO),
+            ),
+            actions=[self._btn_primary("Tutup", ft.Icons.CLOSE, lambda _e: self.page.pop_dialog())],
+        )
+        self.page.show_dialog(dlg)
+
+
+async def main(page: ft.Page) -> None:
+    app = OrbitFletApp(page)
+    await app.start()
+
+
+if __name__ == "__main__":
+    ft.run(main)

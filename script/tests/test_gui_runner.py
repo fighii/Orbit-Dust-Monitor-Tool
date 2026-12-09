@@ -252,5 +252,25 @@ class TestUnifiedBackendBridges(unittest.TestCase):
             self.assertEqual(copied["copied"], ["U1120901.CSV"])
 
 
+class TestFletAppSmoke(unittest.TestCase):
+    def test_flet_module_palettes_and_theme_pref(self) -> None:
+        try:
+            import flet_app  # type: ignore[import-not-found]
+        except ImportError:
+            self.skipTest("flet not installed in this Python interpreter")
+
+        self.assertEqual(set(flet_app.PALETTES.keys()), {"light", "dark"})
+        for mode in ("light", "dark"):
+            for key in ("bg", "surface", "header", "border", "ink", "muted", "primary", "accent", "err"):
+                self.assertIn(key, flet_app.PALETTES[mode])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pref = Path(tmp) / ".ui_theme"
+            with mock.patch.object(flet_app, "THEME_PREF_FILE", pref):
+                self.assertEqual(flet_app._load_saved_theme(), "light")
+                flet_app._save_theme_pref("dark")
+                self.assertEqual(flet_app._load_saved_theme(), "dark")
+
+
 if __name__ == "__main__":
     unittest.main()
