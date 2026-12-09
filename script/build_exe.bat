@@ -43,6 +43,7 @@ echo Mengompilasi OrbitDustApp.exe...
     --paths "%~dp0automation_plot" ^
     --hidden-import orbit_dust_tool ^
     --hidden-import import_sdcard ^
+    --hidden-import ui_widgets ^
     "%~dp0gui_app\native_app.py"
 if errorlevel 1 goto fail
 
