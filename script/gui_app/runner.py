@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+import io
 import json
 import math
 import os
@@ -68,8 +70,28 @@ def find_venv_python() -> Path | None:
     return None
 
 
+_EMBEDDED_PLOT_READY: bool | None = None
+
+
+def _embedded_plot_libs_ready() -> bool:
+    """Return True if openpyxl, matplotlib, and numpy are bundled in this interpreter."""
+    global _EMBEDDED_PLOT_READY
+    if _EMBEDDED_PLOT_READY is None:
+        try:
+            import matplotlib  # noqa: F401, PLC0415
+            import numpy  # noqa: F401, PLC0415
+            import openpyxl  # noqa: F401, PLC0415
+
+            _EMBEDDED_PLOT_READY = True
+        except ImportError:
+            _EMBEDDED_PLOT_READY = False
+    return _EMBEDDED_PLOT_READY
+
+
 def check_venv_ready() -> bool:
-    """Return True if the venv Python exists and required packages import."""
+    """Return True if plot packages are bundled in-process or available in .venv."""
+    if _embedded_plot_libs_ready():
+        return True
     py = find_venv_python()
     if py is None:
         return False
@@ -292,6 +314,40 @@ def read_excel_geometry(workbook_name: str) -> dict[str, Any]:
     if not wb_path.is_file():
         return {"ok": False, "error": f"Workbook tidak ditemukan: {workbook_name}"}
 
+    if _embedded_plot_libs_ready():
+        try:
+            from openpyxl import load_workbook  # noqa: PLC0415
+
+            def _num(v: Any) -> float | None:
+                return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+            wb = load_workbook(str(wb_path), data_only=True, read_only=True)
+            try:
+                sensors: dict[str, dict[str, float | None]] = {}
+                if "Sensors" in wb.sheetnames:
+                    ws = wb["Sensors"]
+                    for row in ws.iter_rows(min_row=2, values_only=True):
+                        if not row or row[0] is None:
+                            continue
+                        uid = str(row[0]).strip()
+                        x = _num(row[1]) if len(row) > 1 else None
+                        y = _num(row[2]) if len(row) > 2 else None
+                        sensors[uid] = {"X_m": x, "Y_m": y}
+                area: dict[str, float | None] = {}
+                if "Area" in wb.sheetnames:
+                    ws = wb["Area"]
+                    for row in ws.iter_rows(min_row=2, values_only=True):
+                        if not row or row[0] is None:
+                            continue
+                        key = str(row[0]).strip()
+                        val = _num(row[1]) if len(row) > 1 else None
+                        area[key] = val
+            finally:
+                wb.close()
+            return {"ok": True, "workbook": wb_path.name, "sensors": sensors, "area": area}
+        except Exception as exc:
+            return {"ok": False, "error": f"Gagal membaca workbook: {exc}"}
+
     py = find_venv_python()
     if py is None or not check_venv_ready():
         return {
@@ -360,6 +416,45 @@ def save_excel_geometry(workbook_name: str, payload: dict[str, Any]) -> dict[str
     if not wb_path.is_file():
         return {"ok": False, "error": f"Workbook tidak ditemukan: {workbook_name}"}
 
+    if _embedded_plot_libs_ready():
+        try:
+            from openpyxl import load_workbook  # noqa: PLC0415
+
+            wb = load_workbook(str(wb_path))
+            if "Sensors" not in wb.sheetnames or "Area" not in wb.sheetnames:
+                return {"ok": False, "error": "Sheet Sensors atau Area tidak ditemukan di workbook."}
+            ws_sensors = wb["Sensors"]
+            seen_units: set[str] = set()
+            for row in range(2, ws_sensors.max_row + 1):
+                uid = ws_sensors.cell(row=row, column=1).value
+                if uid is None:
+                    continue
+                key = str(uid).strip()
+                if key in sensors:
+                    ws_sensors.cell(row=row, column=2).value = sensors[key]["X_m"]
+                    ws_sensors.cell(row=row, column=3).value = sensors[key]["Y_m"]
+                    seen_units.add(key)
+            for uid, coords in sensors.items():
+                if uid not in seen_units:
+                    ws_sensors.append([uid, coords["X_m"], coords["Y_m"], ""])
+            ws_area = wb["Area"]
+            seen_area: set[str] = set()
+            for row in range(2, ws_area.max_row + 1):
+                param = ws_area.cell(row=row, column=1).value
+                if param is None:
+                    continue
+                key = str(param).strip()
+                if key in area:
+                    ws_area.cell(row=row, column=2).value = area[key]
+                    seen_area.add(key)
+            for param, val in area.items():
+                if param not in seen_area:
+                    ws_area.append([param, val, "m", ""])
+            wb.save(str(wb_path))
+            return {"ok": True, "workbook": wb_path.name, "area": area, "sensors": sensors}
+        except Exception as exc:
+            return {"ok": False, "error": f"Gagal menyimpan koordinat ke Excel: {exc}"}
+
     py = find_venv_python()
     if py is None or not check_venv_ready():
         return {
@@ -420,6 +515,20 @@ def save_excel_geometry(workbook_name: str, payload: dict[str, Any]) -> dict[str
 
 def list_csv_sessions() -> dict[str, Any]:
     """Discover all overlapping 4-unit recording sessions in data/csv_data/."""
+    if not CSV_DIR.is_dir():
+        return {"ok": False, "sessions": [], "skipped": [], "error": f"Folder CSV tidak ditemukan: {CSV_DIR}"}
+
+    if _embedded_plot_libs_ready():
+        try:
+            if str(AUTOMATION_DIR) not in sys.path:
+                sys.path.insert(0, str(AUTOMATION_DIR))
+            import build_readings as br  # noqa: PLC0415
+
+            data = br.describe_sessions_json([CSV_DIR])
+            return {"ok": True, **data}
+        except Exception as exc:
+            return {"ok": False, "sessions": [], "skipped": [], "error": str(exc)}
+
     py = find_venv_python()
     if py is None or not check_venv_ready():
         return {
@@ -428,8 +537,6 @@ def list_csv_sessions() -> dict[str, Any]:
             "skipped": [],
             "error": "Environment Python belum siap. Jalankan Siapkan Pustaka terlebih dahulu.",
         }
-    if not CSV_DIR.is_dir():
-        return {"ok": False, "sessions": [], "skipped": [], "error": f"Folder CSV tidak ditemukan: {CSV_DIR}"}
 
     inline = (
         "import json, sys\n"
@@ -460,6 +567,36 @@ def list_csv_sessions() -> dict[str, Any]:
 
 def build_excel_from_csv(overwrite: bool = False, session_index: int | None = None) -> dict[str, Any]:
     """Run build_readings.py non-interactively to build an Excel workbook from CSVs."""
+    argv = [
+        str(CSV_DIR),
+        "--output-dir",
+        str(EXCEL_DIR),
+        "--yes",
+        "--overwrite" if overwrite else "--new-copy",
+    ]
+    if session_index is not None:
+        argv.extend(["--session-index", str(int(session_index))])
+
+    if _embedded_plot_libs_ready():
+        if str(AUTOMATION_DIR) not in sys.path:
+            sys.path.insert(0, str(AUTOMATION_DIR))
+        import build_readings as br  # noqa: PLC0415
+
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        rc = 0
+        try:
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                br.main(argv)
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:
+            rc = 1
+            err_buf.write(f"{exc}\n")
+        stdout_s, stderr_s = out_buf.getvalue(), err_buf.getvalue()
+        match = re.search(r"Workbook saved to\s+(.+)", stdout_s)
+        wb_name = Path(match.group(1).strip()).name if match else None
+        return {"ok": rc == 0, "returncode": rc, "stdout": stdout_s, "stderr": stderr_s, "workbook_name": wb_name}
+
     py = find_venv_python()
     if py is None or not check_venv_ready():
         return {
@@ -470,17 +607,7 @@ def build_excel_from_csv(overwrite: bool = False, session_index: int | None = No
             "workbook_name": None,
         }
 
-    cmd = [
-        str(py),
-        str(AUTOMATION_DIR / "build_readings.py"),
-        str(CSV_DIR),
-        "--output-dir",
-        str(EXCEL_DIR),
-        "--yes",
-        "--overwrite" if overwrite else "--new-copy",
-    ]
-    if session_index is not None:
-        cmd.extend(["--session-index", str(int(session_index))])
+    cmd = [str(py), str(AUTOMATION_DIR / "build_readings.py"), *argv]
     proc, err = _run_subprocess(cmd, cwd=ROOT_DIR, timeout=180)
     if err or proc is None:
         return {
@@ -668,24 +795,8 @@ def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -
             "summary": {},
         }
 
-    py = find_venv_python()
-    if py is None or not check_venv_ready():
-        msg = "Environment Python belum siap. Jalankan Setup Environment terlebih dahulu."
-        return {
-            "ok": False,
-            "returncode": -1,
-            "error": msg,
-            "stdout": "",
-            "stderr": msg,
-            "output_dir_name": out_dir.name,
-            "svgs": [],
-            "summary": {},
-        }
-
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(py),
-        str(AUTOMATION_DIR / "main.py"),
+    main_argv = [
         "--workbook",
         str(wb_path),
         "--output-dir",
@@ -702,15 +813,64 @@ def run_main_script(workbook_name: str, options: dict[str, Any] | None = None) -
         str(window_minutes),
     ]
     if decay_exponent is not None:
-        cmd.extend(["--decay-exponent", str(decay_exponent)])
+        main_argv.extend(["--decay-exponent", str(decay_exponent)])
 
     if opts.get("generate_previews"):
-        cmd.extend(["--preview-dir", str(out_dir / ".preview")])
+        main_argv.extend(["--preview-dir", str(out_dir / ".preview")])
 
     exclude_units = opts.get("exclude_units") or []
     if isinstance(exclude_units, (list, tuple)) and exclude_units:
-        cmd.append("--exclude-units")
-        cmd.extend(str(u) for u in exclude_units if str(u).strip())
+        main_argv.append("--exclude-units")
+        main_argv.extend(str(u) for u in exclude_units if str(u).strip())
+
+    if _embedded_plot_libs_ready():
+        if str(AUTOMATION_DIR) not in sys.path:
+            sys.path.insert(0, str(AUTOMATION_DIR))
+        import matplotlib  # noqa: PLC0415
+
+        matplotlib.use("Agg")
+        import main as plot_main  # noqa: PLC0415
+
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        rc = 0
+        try:
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                plot_main.main(main_argv)
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:
+            rc = 1
+            err_buf.write(f"{exc}\n")
+        stdout_s, stderr_s = out_buf.getvalue(), err_buf.getvalue()
+        summary = parse_main_output(stdout_s)
+        svgs = summary.get("svgs") or sorted(
+            f.name for f in out_dir.iterdir() if f.is_file() and f.suffix.lower() == ".svg"
+        )
+        return {
+            "ok": rc == 0,
+            "returncode": rc,
+            "stdout": stdout_s,
+            "stderr": stderr_s,
+            "output_dir_name": out_dir.name,
+            "svgs": svgs,
+            "summary": summary,
+        }
+
+    py = find_venv_python()
+    if py is None or not check_venv_ready():
+        msg = "Environment Python belum siap. Jalankan Setup Environment terlebih dahulu."
+        return {
+            "ok": False,
+            "returncode": -1,
+            "error": msg,
+            "stdout": "",
+            "stderr": msg,
+            "output_dir_name": out_dir.name,
+            "svgs": [],
+            "summary": {},
+        }
+
+    cmd = [str(py), str(AUTOMATION_DIR / "main.py"), *main_argv]
 
     proc, err = _run_subprocess(cmd, cwd=ROOT_DIR, timeout=300)
     if err or proc is None:

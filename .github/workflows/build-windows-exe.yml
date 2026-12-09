@@ -26,14 +26,14 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s script/tests -v
 
-      - name: Install Flet and PyInstaller
+      - name: Install Flet, PyInstaller, and bundled plot libraries
         run: |
           python -m pip install --upgrade pip
-          python -m pip install flet pyinstaller
+          python -m pip install flet pyinstaller openpyxl matplotlib numpy
 
-      - name: Build OrbitDustApp.exe (Flet Desktop)
+      - name: Build OrbitDustApp.exe (Flet Desktop, 100% Standalone)
         run: |
-          flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
+          flet pack script/gui_app/flet_app.py -y --name OrbitDustApp --product-name "Orbit Dust Monitor Tool" --file-description "Orbit Dust Monitor Desktop GUI" --hidden-import orbit_dust_tool --hidden-import import_sdcard --hidden-import runner --hidden-import build_readings --hidden-import main --hidden-import openpyxl --hidden-import matplotlib --hidden-import numpy -- --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot
 
       - name: Upload OrbitDustApp.exe artifact
         uses: actions/upload-artifact@v4

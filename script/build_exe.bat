@@ -27,12 +27,12 @@ if not exist "%BUILD_VENV%\Scripts\python.exe" (
     if errorlevel 1 goto fail
 )
 
-echo Memasang Flet dan PyInstaller...
+echo Memasang Flet, PyInstaller, dan pustaka plot (openpyxl, matplotlib, numpy)...
 "%BUILD_VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul
-"%BUILD_VENV%\Scripts\python.exe" -m pip install flet pyinstaller
+"%BUILD_VENV%\Scripts\python.exe" -m pip install flet pyinstaller openpyxl matplotlib numpy
 if errorlevel 1 goto fail
 
-echo Mengompilasi OrbitDustApp.exe (Flet Desktop)...
+echo Mengompilasi OrbitDustApp.exe (Flet Desktop, 100%% Portabel)...
 "%BUILD_VENV%\Scripts\flet.exe" pack "%~dp0gui_app\flet_app.py" ^
     -y ^
     --name OrbitDustApp ^
@@ -41,6 +41,11 @@ echo Mengompilasi OrbitDustApp.exe (Flet Desktop)...
     --hidden-import orbit_dust_tool ^
     --hidden-import import_sdcard ^
     --hidden-import runner ^
+    --hidden-import build_readings ^
+    --hidden-import main ^
+    --hidden-import openpyxl ^
+    --hidden-import matplotlib ^
+    --hidden-import numpy ^
     -- ^
     --paths "%~dp0gui_app" ^
     --paths "%~dp0calibration_and_upload" ^
