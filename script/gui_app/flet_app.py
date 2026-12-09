@@ -29,8 +29,8 @@ import runner  # noqa: E402
 
 UNIT_IDS = ("Unit 01", "Unit 02", "Unit 03", "Unit 04")
 PLOT_TABS = (
-    ("dust_map_2d", "Peta Kontur 2D"),
-    ("dust_map_3d", "Permukaan 3D"),
+    ("dust_map_2d", "Peta Sebaran 2D"),
+    ("dust_map_3d", "Peta Sebaran 3D"),
     ("dust_readings_3d_lines", "Grafik Waktu 3D"),
 )
 STAT_CHOICES = (
@@ -293,7 +293,8 @@ class OrbitFletApp:
         self.tf_ard_interval = ft.TextField(label="Interval (ms)", value="1000", dense=True, expand=True)
 
         self.tbl_cal = ft.DataTable(
-            column_spacing=12,
+            column_spacing=10,
+            horizontal_margin=10,
             heading_row_height=32,
             data_row_min_height=30,
             data_row_max_height=32,
@@ -302,7 +303,8 @@ class OrbitFletApp:
                 ft.DataColumn(ft.Text("Sumber", size=11, weight=ft.FontWeight.W_600)),
                 ft.DataColumn(ft.Text("ADC", size=11, weight=ft.FontWeight.W_600)),
                 ft.DataColumn(ft.Text("Voc (V)", size=11, weight=ft.FontWeight.W_600)),
-                ft.DataColumn(ft.Text("Tanggal", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Tgl Kalibrasi", size=11, weight=ft.FontWeight.W_600)),
+                ft.DataColumn(ft.Text("Status Upload", size=11, weight=ft.FontWeight.W_600)),
             ],
             rows=[],
         )
@@ -448,7 +450,7 @@ class OrbitFletApp:
 
     def _build_arduino_view(self) -> ft.Control:
         left_col = ft.Column(
-            width=480,
+            width=520,
             scroll=ft.ScrollMode.AUTO,
             spacing=10,
             controls=[
@@ -498,7 +500,12 @@ class OrbitFletApp:
                             ft.Container(
                                 border=ft.Border.all(1, self.pal["border"]),
                                 border_radius=ft.BorderRadius.all(8),
-                                content=self.tbl_cal,
+                                content=ft.Row([self.tbl_cal], scroll=ft.ScrollMode.AUTO),
+                            ),
+                            ft.Text(
+                                "Tgl Kalibrasi = tanggal pengukuran baseline sensor. Status Upload = catatan apakah kalibrasi & pengaturan aktif sudah diunggah dari PC ini.",
+                                size=10,
+                                color=self.pal["muted"],
                             ),
                             ft.ExpansionTile(
                                 title=ft.Text("Pengaturan Lanjutan", size=12, weight=ft.FontWeight.W_600),
@@ -845,7 +852,7 @@ class OrbitFletApp:
                 ft.NavigationRailDestination(
                     icon=ft.Icons.MAP_OUTLINED,
                     selected_icon=ft.Icons.MAP,
-                    label="3. Peta",
+                    label="3. Peta & Grafik",
                 ),
             ],
             on_change=self._on_nav_change,
@@ -1064,15 +1071,33 @@ class OrbitFletApp:
             c = ard["calibrations"].get(u)
             if not c:
                 cal_rows.append(
-                    ft.DataRow(cells=[ft.DataCell(ft.Text(x, size=11)) for x in (f"Unit {u:02d}", "belum ada", "-", "-", "-")])
+                    ft.DataRow(cells=[ft.DataCell(ft.Text(x, size=11)) for x in (f"Unit {u:02d}", "Belum ada", "-", "-", "-", "Belum Tercatat")])
                 )
             else:
                 src = "Pengguna" if c.get("source") == "user" else "Bawaan"
+                up_state = c.get("upload_status", "unknown")
+                if up_state == "uploaded":
+                    up_label, up_col = "Sudah Upload", self.pal["accent"]
+                elif up_state == "outdated":
+                    up_label, up_col = "Perlu Upload", self.pal["warn"]
+                else:
+                    up_label, up_col = "Belum Tercatat", self.pal["muted"]
                 cal_rows.append(
                     ft.DataRow(
                         cells=[
-                            ft.DataCell(ft.Text(x, size=11))
-                            for x in (f"Unit {u:02d}", src, str(c.get("median_adc", "-")), f"{c.get('voc', 0.0):.4f}", str(c.get("date", "-")))
+                            ft.DataCell(ft.Text(f"Unit {u:02d}", size=11)),
+                            ft.DataCell(ft.Text(src, size=11)),
+                            ft.DataCell(ft.Text(str(c.get("median_adc", "-")), size=11)),
+                            ft.DataCell(ft.Text(f"{c.get('voc', 0.0):.4f}", size=11)),
+                            ft.DataCell(ft.Text(str(c.get("date", "-")), size=11)),
+                            ft.DataCell(
+                                ft.Text(
+                                    up_label,
+                                    size=11,
+                                    weight=ft.FontWeight.W_600 if up_state != "unknown" else ft.FontWeight.NORMAL,
+                                    color=up_col,
+                                )
+                            ),
                         ]
                     )
                 )
@@ -1279,6 +1304,7 @@ class OrbitFletApp:
             return
         self._set_busy(False, f"SELESAI: Unit {unit:02d} berhasil diunggah (Voc {res['voc']:.4f} V).", done=True)
         self._notify(f"Unit {unit:02d} berhasil diunggah.")
+        await self._refresh_all_async()
 
     def _on_toggle_monitor(self, _e=None) -> None:
         if self.monitoring:

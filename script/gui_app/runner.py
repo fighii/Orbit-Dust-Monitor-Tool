@@ -836,19 +836,59 @@ def _load_import_sdcard():
     return import_sdcard
 
 
+def _upload_history_file(cal_tool) -> Path:
+    return Path(cal_tool.DATA_DIR) / "upload_history.json"
+
+
+def _load_upload_history(cal_tool) -> dict[str, dict[str, Any]]:
+    path = _upload_history_file(cal_tool)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_upload_record(cal_tool, unit: int, record: dict[str, Any]) -> None:
+    hist = _load_upload_history(cal_tool)
+    hist[str(unit)] = record
+    path = _upload_history_file(cal_tool)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(hist, indent=2), encoding="utf-8")
+
+
 def get_arduino_status() -> dict[str, Any]:
     """Return arduino-cli readiness, current settings, boards, room presets, and unit calibrations."""
     cal_tool = _load_cal_tool()
     s = cal_tool.settings()
     cli = cal_tool.cli_path()
     sens = float(s.get("dust_sensitivity", 170.0))
+    interval_ms = int(s.get("output_interval_ms", 1000))
+    uploads = _load_upload_history(cal_tool)
     cals: dict[int, dict[str, Any] | None] = {}
     for u in range(1, 5):
         c = cal_tool.effective_cal(u)
         if c:
             c = dict(c)
-            c["voc"] = cal_tool.effective_zero_voltage(c, sens)
+            voc = cal_tool.effective_zero_voltage(c, sens)
+            c["voc"] = voc
             c["age_days"] = cal_tool.cal_age_days(c)
+            up = uploads.get(str(u))
+            if isinstance(up, dict):
+                same = (
+                    abs(float(up.get("voc", -1.0)) - voc) < 1e-4
+                    and int(up.get("median_adc", -1)) == int(c.get("median_adc", -2))
+                    and str(up.get("cal_date", "")) == str(c.get("date", ""))
+                    and abs(float(up.get("dust_sensitivity", -1.0)) - sens) < 1e-4
+                    and int(up.get("output_interval_ms", -1)) == interval_ms
+                )
+                c["upload_status"] = "uploaded" if same else "outdated"
+                c["uploaded_at"] = str(up.get("uploaded_at", ""))
+            else:
+                c["upload_status"] = "unknown"
+                c["uploaded_at"] = ""
         cals[u] = c
     return {
         "cli_path": cli or "",
@@ -1170,6 +1210,21 @@ def run_arduino_upload(
         f.write(f"Unit: {unit:02d}\nWaktu build: {stamp}\nTool: {cal_tool.VERSION}\nPapan: {fqbn}\nPort: {port}\n")
         f.write(f"Baseline Voc: {eff_v:.4f} V (ADC {cal['median_adc']}, {cal['source']}, {cal['date']})\n")
         f.write(f"Sensitivitas: {s['dust_sensitivity']:.1f}\nInterval: {s['output_interval_ms']} ms\n")
+
+    _save_upload_record(
+        cal_tool,
+        unit,
+        {
+            "uploaded_at": stamp,
+            "voc": round(eff_v, 4),
+            "median_adc": int(cal["median_adc"]),
+            "cal_date": str(cal.get("date", "")),
+            "dust_sensitivity": float(s["dust_sensitivity"]),
+            "output_interval_ms": int(s["output_interval_ms"]),
+            "fqbn": fqbn,
+            "port": port,
+        },
+    )
 
     emit(f"Unit {unit:02d} berhasil diunggah. Salinan: output/{os.path.basename(out_dir)}")
     return {"ok": True, "build_dir": out_dir, "voc": eff_v, "log": "\n".join(log_lines)}
