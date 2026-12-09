@@ -204,5 +204,45 @@ class TestFrozenAndPreviewHelpers(unittest.TestCase):
         self.assertIn("escapes", res["error"])
 
 
+class TestUnifiedBackendBridges(unittest.TestCase):
+    def test_get_arduino_status_and_settings_validation(self) -> None:
+        st = runner.get_arduino_status()
+        self.assertIn("boards", st)
+        self.assertIn("room_presets", st)
+        self.assertEqual(set(st["calibrations"].keys()), {1, 2, 3, 4})
+
+        bad = runner.save_arduino_settings(
+            fqbn="arduino:avr:uno",
+            port="",
+            warmup_s=9999,
+            dust_sensitivity=170.0,
+            output_interval_ms=1000,
+        )
+        self.assertFalse(bad["ok"])
+
+    def test_scan_and_copy_sd_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sd_dir = base / "sd"
+            dest_dir = base / "csv_data"
+            sd_dir.mkdir()
+            dest_dir.mkdir()
+            sample = sd_dir / "U1120901.CSV"
+            sample.write_text(
+                "Elapsed_s,Timestamp_ISO8601,Monitor_ID,DustDensity_ug_m3\n"
+                "1,2026-12-09T10:00:01,Unit 01,15.5\n",
+                encoding="utf-8",
+            )
+            scanned = runner.scan_sd_folder(str(sd_dir))
+            self.assertTrue(scanned["ok"])
+            self.assertEqual(len(scanned["files"]), 1)
+            self.assertEqual(scanned["files"][0]["unit"], "Unit 01")
+
+            with mock.patch.object(runner, "CSV_DIR", dest_dir):
+                copied = runner.copy_sd_csvs([scanned["files"][0]["path"]])
+            self.assertTrue(copied["ok"])
+            self.assertEqual(copied["copied"], ["U1120901.CSV"])
+
+
 if __name__ == "__main__":
     unittest.main()

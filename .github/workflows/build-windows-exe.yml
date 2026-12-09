@@ -31,7 +31,7 @@ jobs:
 
       - name: Build OrbitDustApp.exe
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name OrbitDustApp --paths script/gui_app script/gui_app/native_app.py
+          pyinstaller --noconfirm --onefile --windowed --name OrbitDustApp --paths script/gui_app --paths script/calibration_and_upload --paths script/automation_plot --hidden-import orbit_dust_tool --hidden-import import_sdcard script/gui_app/native_app.py
 
       - name: Upload OrbitDustApp.exe artifact
         uses: actions/upload-artifact@v4

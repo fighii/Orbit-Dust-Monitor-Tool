@@ -11,7 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
 
 def _resolve_root_dir() -> Path:
     """Locate project root in both normal Python and frozen PyInstaller .exe modes."""
@@ -30,6 +32,7 @@ CSV_DIR = DATA_DIR / "csv_data"
 EXCEL_DIR = DATA_DIR / "excel"
 PLOT_DIR = DATA_DIR / "plot"
 AUTOMATION_DIR = ROOT_DIR / "script" / "automation_plot"
+CAL_DIR = ROOT_DIR / "script" / "calibration_and_upload"
 VENV_DIR = AUTOMATION_DIR / ".venv"
 
 UNIT_IDS = ("Unit 01", "Unit 02", "Unit 03", "Unit 04")
@@ -731,3 +734,448 @@ def generate_png_previews(
         if (preview_dir / f"{key}.png").is_file()
     }
     return {"ok": True, "previews": previews}
+
+
+# ---------------------------------------------------------------------------
+#  Unified backend bridges for start.sh modules (Arduino + SD Card)
+# ---------------------------------------------------------------------------
+
+
+def _load_cal_tool():
+    for folder in (str(CAL_DIR), str(AUTOMATION_DIR)):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+    import orbit_dust_tool as cal_tool  # noqa: PLC0415
+
+    for d in (cal_tool.DATA_DIR, cal_tool.LOG_DIR, cal_tool.WORK_DIR, cal_tool.OUT_DIR):
+        os.makedirs(d, exist_ok=True)
+    return cal_tool
+
+
+def _load_import_sdcard():
+    for folder in (str(CAL_DIR), str(AUTOMATION_DIR)):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+    import import_sdcard  # noqa: PLC0415
+
+    return import_sdcard
+
+
+def get_arduino_status() -> dict[str, Any]:
+    """Return arduino-cli readiness, current settings, boards, room presets, and unit calibrations."""
+    cal_tool = _load_cal_tool()
+    s = cal_tool.settings()
+    cli = cal_tool.cli_path()
+    sens = float(s.get("dust_sensitivity", 170.0))
+    cals: dict[int, dict[str, Any] | None] = {}
+    for u in range(1, 5):
+        c = cal_tool.effective_cal(u)
+        if c:
+            c = dict(c)
+            c["voc"] = cal_tool.effective_zero_voltage(c, sens)
+            c["age_days"] = cal_tool.cal_age_days(c)
+        cals[u] = c
+    return {
+        "cli_path": cli or "",
+        "cli_ready": bool(cli and s.get("setup_done")),
+        "settings": s,
+        "boards": list(cal_tool.BOARDS),
+        "room_presets": list(cal_tool.ROOM_PRESETS),
+        "calibrations": cals,
+    }
+
+
+def list_serial_ports() -> dict[str, Any]:
+    """Detect serial ports via arduino-cli board list."""
+    cal_tool = _load_cal_tool()
+    if not cal_tool.cli_path():
+        return {"ok": False, "ports": [], "error": "arduino-cli belum terpasang. Jalankan Persiapan dulu."}
+    rc, out = cal_tool.run_cli(["board", "list", "--format", "json"], spin=False)
+    if rc != 0:
+        return {"ok": False, "ports": [], "error": out.strip() or "Gagal memindai port serial."}
+    return {"ok": True, "ports": cal_tool.parse_ports(out), "error": ""}
+
+
+def save_arduino_settings(
+    *,
+    fqbn: str,
+    port: str,
+    warmup_s: int,
+    dust_sensitivity: float,
+    output_interval_ms: int,
+) -> dict[str, Any]:
+    """Validate and persist Arduino tool settings."""
+    if not (0 <= warmup_s <= 900):
+        return {"ok": False, "error": "Waktu pemanasan harus antara 0 dan 900 detik."}
+    if not (100.0 <= dust_sensitivity <= 300.0):
+        return {"ok": False, "error": "Sensitivitas debu harus antara 100 dan 300 ug/m3 per volt."}
+    if not (500 <= output_interval_ms <= 60000):
+        return {"ok": False, "error": "Interval pencatatan harus antara 500 dan 60000 ms."}
+    cal_tool = _load_cal_tool()
+    s = cal_tool.settings()
+    s["fqbn"] = fqbn.strip() or s["fqbn"]
+    s["port"] = port.strip()
+    s["warmup_s"] = int(warmup_s)
+    s["dust_sensitivity"] = float(dust_sensitivity)
+    s["output_interval_ms"] = int(output_interval_ms)
+    cal_tool.save_settings(s)
+    return {"ok": True, "settings": s}
+
+
+def delete_unit_calibration(unit: int) -> dict[str, Any]:
+    """Delete user calibration for a unit (1..4), falling back to factory calibration if any."""
+    cal_tool = _load_cal_tool()
+    uc = cal_tool.user_cal()
+    if str(unit) not in uc:
+        return {"ok": False, "error": f"Unit {unit:02d} tidak memiliki kalibrasi hasil pengguna."}
+    del uc[str(unit)]
+    cal_tool.save_json(cal_tool.CAL_FILE, uc)
+    return {"ok": True}
+
+
+def save_unit_calibration(unit: int, record: dict[str, Any]) -> dict[str, Any]:
+    """Persist a calibration record for unit 1..4 to calibration.json."""
+    cal_tool = _load_cal_tool()
+    uc = cal_tool.user_cal()
+    clean = {k: v for k, v in record.items() if k != "source"}
+    uc[str(unit)] = clean
+    cal_tool.save_json(cal_tool.CAL_FILE, uc)
+    return {"ok": True, "record": dict(clean, source="user")}
+
+
+def run_arduino_setup(on_log: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Install arduino-cli, arduino:avr core, RTClib, and SD library non-interactively."""
+    cal_tool = _load_cal_tool()
+    log_lines: list[str] = []
+
+    def emit(msg: str) -> None:
+        log_lines.append(msg)
+        if on_log:
+            on_log(msg)
+
+    if not cal_tool.cli_path():
+        emit("Mengunduh arduino-cli...")
+        try:
+            cal_tool.install_cli()
+            emit("arduino-cli berhasil dipasang.")
+        except Exception as exc:
+            return {"ok": False, "error": f"Gagal mengunduh arduino-cli: {exc}", "log": "\n".join(log_lines)}
+    else:
+        emit(f"arduino-cli ditemukan: {cal_tool.cli_path()}")
+
+    steps = [
+        (["core", "update-index"], "Memperbarui daftar papan Arduino..."),
+        (["core", "install", "arduino:avr"], "Memasang paket Arduino AVR (pertama kali agak lama)..."),
+        (["lib", "install", "RTClib"], "Memasang library RTClib..."),
+        (["lib", "install", "SD"], "Memasang library SD..."),
+    ]
+    for args, label in steps:
+        emit(label)
+        rc, out = cal_tool.run_cli(args, spin=False)
+        if out.strip():
+            emit(out.strip().splitlines()[-1])
+        if rc != 0:
+            return {
+                "ok": False,
+                "error": f"Gagal pada '{label}':\n{out.strip()[-600:]}",
+                "log": "\n".join(log_lines),
+            }
+
+    s = cal_tool.settings()
+    s["setup_done"] = True
+    cal_tool.save_settings(s)
+    emit("Persiapan Arduino selesai.")
+    return {"ok": True, "log": "\n".join(log_lines)}
+
+
+def run_arduino_calibration(
+    *,
+    unit: int,
+    port: str,
+    fqbn: str,
+    room_idx: int,
+    warmup_s: int,
+    stop_event: threading.Event,
+    on_progress: Callable[[str, float], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Compile & upload calibration sketch, then stream warmup + 60s baseline measurement."""
+    cal_tool = _load_cal_tool()
+    if not cal_tool.cli_path():
+        return {"ok": False, "error": "arduino-cli belum terpasang. Jalankan Persiapan dulu."}
+    if not port:
+        return {"ok": False, "error": "Pilih port COM/USB Arduino terlebih dahulu."}
+
+    room_key, room_label, _, ambient_ug = cal_tool.ROOM_PRESETS[room_idx]
+    log_lines: list[str] = []
+
+    def emit(msg: str) -> None:
+        log_lines.append(msg)
+        if on_log:
+            on_log(msg)
+
+    emit(f"Menyiapkan sketch kalibrasi Unit {unit:02d} (warmup {warmup_s}s)...")
+    try:
+        sketch = cal_tool.prepare_sketch("calibration", lambda t: cal_tool.patch_calibration(t, warmup_s))
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "log": "\n".join(log_lines)}
+
+    build = os.path.join(cal_tool.WORK_DIR, "build_calibration")
+    emit("Mengompilasi program kalibrasi...")
+    rc, out = cal_tool.run_cli(
+        ["compile", "--fqbn", fqbn, "--clean", "--warnings", "none", "--build-path", build, sketch],
+        spin=False,
+    )
+    if rc != 0:
+        tips = "\n".join(cal_tool.diagnose(out))
+        return {"ok": False, "error": f"Kompilasi gagal:\n{out[-600:]}\n{tips}".strip(), "log": "\n".join(log_lines)}
+
+    emit(f"Mengunggah program kalibrasi ke {port}...")
+    rc, out = cal_tool.run_cli(
+        ["upload", "-p", port, "--fqbn", fqbn, "--input-dir", build, sketch],
+        spin=False,
+    )
+    if rc != 0:
+        tips = "\n".join(cal_tool.diagnose(out))
+        return {"ok": False, "error": f"Upload gagal:\n{out[-600:]}\n{tips}".strip(), "log": "\n".join(log_lines)}
+
+    emit("Membuka koneksi serial...")
+    ss = cal_tool.SerialStream(port, fqbn)
+    if not ss.open():
+        return {"ok": False, "error": "Tidak bisa membuka port serial. Tutup program lain yang memakai port ini."}
+
+    live: list[int] = []
+    final: list[int] = []
+    result: dict[str, Any] = {}
+    t0 = time.time()
+    try:
+        total_to = warmup_s + 120
+        for ln in ss.lines(total_to):
+            if stop_event.is_set():
+                return {"ok": False, "cancelled": True, "error": "Kalibrasi dibatalkan pengguna."}
+            if ln.startswith("WARMUP,"):
+                try:
+                    rem = int(ln.split(",")[1])
+                except (ValueError, IndexError):
+                    continue
+                frac = 1.0 - rem / max(warmup_s, 1)
+                if on_progress:
+                    on_progress(f"Pemanasan sensor: {rem} detik lagi", max(0.0, min(1.0, frac)) * 50.0)
+            elif ln.startswith("LIVE,"):
+                try:
+                    _, i_s, v_s = ln.split(",")
+                    idx_i, val_v = int(i_s), int(v_s)
+                except (ValueError, IndexError):
+                    continue
+                live.append(val_v)
+                if on_progress:
+                    on_progress(f"Mengukur baseline: {idx_i}/60 (ADC {val_v})", 50.0 + (idx_i / 60.0) * 50.0)
+            elif re.match(r"^\d+,\d+$", ln):
+                final.append(int(ln.split(",")[1]))
+            elif ln.startswith("MedianADC,"):
+                try:
+                    result["median"] = int(ln.split(",")[1])
+                except (ValueError, IndexError):
+                    continue
+            elif ln.startswith("BaselineVoltage,"):
+                try:
+                    result["voltage"] = float(ln.split(",")[1])
+                except (ValueError, IndexError):
+                    continue
+                break
+            elif ln.startswith("ERROR"):
+                return {"ok": False, "error": f"Arduino melaporkan error: {ln}"}
+    except TimeoutError:
+        return {"ok": False, "error": "Waktu habis menunggu hasil dari Arduino. Cek kabel USB & port."}
+    except ConnectionError as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        ss.close()
+
+    if "median" not in result:
+        return {"ok": False, "error": "Hasil kalibrasi tidak lengkap."}
+
+    samples = final or live
+    median_adc = result["median"]
+    measured_v = round(median_adc * 5.0 / 1024.0, 4)
+    sens = float(cal_tool.settings()["dust_sensitivity"])
+    raw_zero_v = measured_v - (ambient_ug / sens)
+    volt = round(max(0.0, raw_zero_v), 4)
+    warns, bad = cal_tool.evaluate(samples, median_adc)
+    if raw_zero_v < 0:
+        warns.append("Tegangan terukur terlalu rendah untuk offset ruangan ini; Voc dibatasi ke 0.0000 V.")
+
+    record = {
+        "median_adc": median_adc,
+        "voltage": volt,
+        "measured_voltage": measured_v,
+        "ambient_ug": ambient_ug,
+        "room_preset": room_key,
+        "room_label": room_label,
+        "date": datetime.now().date().isoformat(),
+        "warmup_s": warmup_s,
+        "samples": samples,
+        "saved_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    return {
+        "ok": True,
+        "unit": unit,
+        "record": record,
+        "warns": warns,
+        "bad": bad,
+        "duration_s": round(time.time() - t0, 1),
+    }
+
+
+def run_arduino_upload(
+    *,
+    unit: int,
+    port: str,
+    fqbn: str,
+    on_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Patch main.ino with saved calibrations, compile, upload to Arduino, and archive build."""
+    cal_tool = _load_cal_tool()
+    if not cal_tool.cli_path():
+        return {"ok": False, "error": "arduino-cli belum terpasang. Jalankan Persiapan dulu."}
+    if not port:
+        return {"ok": False, "error": "Pilih port COM/USB Arduino terlebih dahulu."}
+
+    cal = cal_tool.effective_cal(unit)
+    if cal is None:
+        return {"ok": False, "error": f"Unit {unit:02d} belum punya data kalibrasi. Jalankan Kalibrasi dulu."}
+
+    s = cal_tool.settings()
+    cals = {u: cal_tool.effective_cal(u) for u in range(1, 5)}
+    now = datetime.now().astimezone()
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    log_lines: list[str] = []
+
+    def emit(msg: str) -> None:
+        log_lines.append(msg)
+        if on_log:
+            on_log(msg)
+
+    emit(f"Menyiapkan firmware utama untuk Unit {unit:02d}...")
+    try:
+        sketch = cal_tool.prepare_sketch(
+            "main",
+            lambda t: cal_tool.patch_main(t, unit, cals, s["dust_sensitivity"], s["output_interval_ms"], stamp),
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "log": "\n".join(log_lines)}
+
+    build = os.path.join(cal_tool.WORK_DIR, "build_main")
+    args = ["compile", "--fqbn", fqbn, "--clean", "--warnings", "none", "--build-path", build, sketch]
+    emit("Mengompilasi program utama...")
+    rc, out = cal_tool.run_cli(args, spin=False)
+    if rc != 0 and re.search(r"SD\.h", out):
+        emit("Memasang library SD yang belum ada...")
+        rc2, _ = cal_tool.run_cli(["lib", "install", "SD"], spin=False)
+        if rc2 == 0:
+            rc, out = cal_tool.run_cli(args, spin=False)
+    if rc != 0:
+        tips = "\n".join(cal_tool.diagnose(out))
+        return {"ok": False, "error": f"Kompilasi gagal:\n{out[-600:]}\n{tips}".strip(), "log": "\n".join(log_lines)}
+
+    emit(f"Mengunggah program utama ke {port}...")
+    rc, out = cal_tool.run_cli(
+        ["upload", "-p", port, "--fqbn", fqbn, "--input-dir", build, sketch],
+        spin=False,
+    )
+    if rc != 0:
+        tips = "\n".join(cal_tool.diagnose(out))
+        return {"ok": False, "error": f"Upload gagal:\n{out[-600:]}\n{tips}".strip(), "log": "\n".join(log_lines)}
+
+    out_dir = os.path.join(cal_tool.OUT_DIR, f"Unit{unit:02d}_{now:%Y%m%d_%H%M%S}")
+    os.makedirs(out_dir, exist_ok=True)
+    shutil.copy(os.path.join(sketch, "main.ino"), os.path.join(out_dir, "main.ino"))
+    eff_v = cal_tool.effective_zero_voltage(cal, s["dust_sensitivity"])
+    with open(os.path.join(out_dir, "BUILD_INFO.txt"), "w", encoding="utf-8") as f:
+        f.write(f"Unit: {unit:02d}\nWaktu build: {stamp}\nTool: {cal_tool.VERSION}\nPapan: {fqbn}\nPort: {port}\n")
+        f.write(f"Baseline Voc: {eff_v:.4f} V (ADC {cal['median_adc']}, {cal['source']}, {cal['date']})\n")
+        f.write(f"Sensitivitas: {s['dust_sensitivity']:.1f}\nInterval: {s['output_interval_ms']} ms\n")
+
+    emit(f"Unit {unit:02d} berhasil diunggah. Salinan: output/{os.path.basename(out_dir)}")
+    return {"ok": True, "build_dir": out_dir, "voc": eff_v, "log": "\n".join(log_lines)}
+
+
+def stream_arduino_monitor(
+    *,
+    port: str,
+    fqbn: str,
+    stop_event: threading.Event,
+    on_row: Callable[[int, str, str, float], None],
+    on_note: Callable[[str], None],
+) -> dict[str, Any]:
+    """Stream live CSV rows from Arduino serial monitor until stop_event is set."""
+    cal_tool = _load_cal_tool()
+    if not cal_tool.cli_path():
+        return {"ok": False, "error": "arduino-cli belum terpasang."}
+    ss = cal_tool.SerialStream(port, fqbn)
+    if not ss.open():
+        return {"ok": False, "error": "Tidak bisa membuka port serial. Tutup program lain yang memakai port ini."}
+
+    try:
+        while not stop_event.is_set():
+            try:
+                for ln in ss.lines(1.0):
+                    if stop_event.is_set():
+                        break
+                    s_ln = ln.strip()
+                    if s_ln.startswith("Monitor_ID,") or s_ln.startswith("Elapsed_s,"):
+                        if s_ln != cal_tool.CSV_HEADER:
+                            on_note("Peringatan: header CSV berbeda (firmware versi lama).")
+                        continue
+                    m = cal_tool.ROW_RE.match(s_ln)
+                    if m:
+                        on_row(int(m.group(1)), m.group(2), m.group(3), float(m.group(4)))
+                        if m.group(2) == "RTC_UNAVAILABLE":
+                            on_note("Peringatan: RTC tidak terdeteksi (cek kabel SDA/SCL & baterai RTC).")
+                    elif s_ln.startswith("ERROR"):
+                        on_note(f"ERROR perangkat: {s_ln}")
+            except TimeoutError:
+                continue
+    except ConnectionError as exc:
+        if not stop_event.is_set():
+            return {"ok": False, "error": str(exc)}
+    finally:
+        ss.close()
+    return {"ok": True}
+
+
+def detect_sd_drives() -> list[dict[str, Any]]:
+    """Detect removable SD card drives across Windows, macOS, and Linux."""
+    mod = _load_import_sdcard()
+    return [{"path": str(d["path"]), "label": d["label"]} for d in mod.detect_sd_drives()]
+
+
+def scan_sd_folder(folder_path: str) -> dict[str, Any]:
+    """Scan a folder for Orbit Dust Monitor CSV files."""
+    target = Path(folder_path).expanduser()
+    if not target.is_dir():
+        return {"ok": False, "files": [], "error": f"Folder tidak ditemukan: {target}"}
+    mod = _load_import_sdcard()
+    found = mod.scan_logger_csvs(target)
+    return {
+        "ok": True,
+        "files": [
+            {"path": str(item["path"]), "name": item["path"].name, "unit": item["unit"], "size": item["size"]}
+            for item in found
+        ],
+        "error": "",
+    }
+
+
+def copy_sd_csvs(file_paths: list[str]) -> dict[str, Any]:
+    """Copy selected logger CSV files safely into data/csv_data/."""
+    mod = _load_import_sdcard()
+    infos = [{"path": Path(p)} for p in file_paths]
+    res = mod.import_csv_files(infos, CSV_DIR)
+    return {
+        "ok": len(res["failed"]) == 0,
+        "copied": [dst.name for _, dst in res["copied"]],
+        "renamed": [(src.name, dst.name) for src, dst in res["renamed"]],
+        "skipped": [src.name for src in res["skipped"]],
+        "failed": [(src.name, err) for src, err in res["failed"]],
+    }

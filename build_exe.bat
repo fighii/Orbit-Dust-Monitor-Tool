@@ -39,6 +39,10 @@ echo Mengompilasi OrbitDustApp.exe...
     --windowed ^
     --name OrbitDustApp ^
     --paths "%~dp0script\gui_app" ^
+    --paths "%~dp0script\calibration_and_upload" ^
+    --paths "%~dp0script\automation_plot" ^
+    --hidden-import orbit_dust_tool ^
+    --hidden-import import_sdcard ^
     "%~dp0script\gui_app\native_app.py"
 if errorlevel 1 goto fail
 
