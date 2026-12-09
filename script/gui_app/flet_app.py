@@ -1558,8 +1558,19 @@ class OrbitFletApp:
             if update_ui:
                 dlg_content.update()
 
+        def _expected_wb_name(sess: dict[str, Any]) -> str:
+            t1 = str(sess.get("start", "")).replace("-", "").replace(":", "").replace(" ", "T")
+            t2 = str(sess.get("end", "")).replace("-", "").replace(":", "").replace(" ", "T")
+            return f"dust_monitoring_{t1}_{t2}.xlsx" if (t1 and t2) else ""
+
+        sessions_by_idx = {s["index"]: s for s in sessions}
         tile_controls: list[ft.Control] = []
         for s in sessions:
+            exp_name = _expected_wb_name(s)
+            already_exists = bool(exp_name and (runner.EXCEL_DIR / exp_name).is_file())
+            sub_txt = f"Irisan: {s['time_range']}  ({s['duration_s']} detik)"
+            if already_exists:
+                sub_txt += "  |  Sudah ada di data/excel"
             trail = ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18, color=self.pal["muted"])
             card = ft.Container(
                 bgcolor=self.pal["header"],
@@ -1567,9 +1578,13 @@ class OrbitFletApp:
                 border_radius=ft.BorderRadius.all(8),
                 content=ft.ListTile(
                     dense=True,
-                    leading=ft.Icon(ft.Icons.EVENT_AVAILABLE, color=self.pal["accent"], size=18),
+                    leading=ft.Icon(
+                        ft.Icons.TASK_ALT if already_exists else ft.Icons.EVENT_AVAILABLE,
+                        color=self.pal["warn"] if already_exists else self.pal["accent"],
+                        size=18,
+                    ),
                     title=ft.Text(f"Sesi #{s['index']}  |  Tanggal {s['date']}", size=12, weight=ft.FontWeight.W_600),
-                    subtitle=ft.Text(f"Irisan: {s['time_range']}  ({s['duration_s']} detik)", size=11),
+                    subtitle=ft.Text(sub_txt, size=11),
                     trailing=trail,
                     on_click=lambda _e, sess=s: populate_files(sess),
                 ),
@@ -1601,10 +1616,9 @@ class OrbitFletApp:
         )
         populate_files(sessions[0], update_ui=False)
 
-        async def do_export(idx: int) -> None:
-            self.page.pop_dialog()
+        async def _run_export(idx: int, *, overwrite: bool = False) -> None:
             self._set_busy(True, f"Menggabungkan {'semua file' if idx == 0 else f'sesi #{idx}'} ke Excel...")
-            b_res = await asyncio.to_thread(runner.build_excel_from_csv, False, idx)
+            b_res = await asyncio.to_thread(runner.build_excel_from_csv, overwrite, idx)
             self.last_log = (b_res.get("stdout") or "") + "\n" + (b_res.get("stderr") or "")
             if not b_res.get("ok"):
                 self._set_busy(False, "Gagal membuat Excel.")
@@ -1612,8 +1626,40 @@ class OrbitFletApp:
                 return
             wb_name = b_res.get("workbook_name") or ""
             self._set_busy(False, f"Excel siap: {wb_name}", done=True)
-            self._notify(f"Workbook dibuat: {wb_name}")
+            self._notify(f"Workbook disimpan: {wb_name}")
             await self._refresh_all_async(preferred_wb=wb_name)
+
+        async def do_export(idx: int) -> None:
+            self.page.pop_dialog()
+            sess = sessions_by_idx.get(idx)
+            exp_name = _expected_wb_name(sess) if sess else ""
+            if exp_name and (runner.EXCEL_DIR / exp_name).is_file():
+                async def _use_existing(_e=None) -> None:
+                    self.page.pop_dialog()
+                    self._notify(f"Memakai file yang sudah ada: {exp_name}")
+                    await self._refresh_all_async(preferred_wb=exp_name)
+
+                async def _overwrite_existing(_e=None) -> None:
+                    self.page.pop_dialog()
+                    await _run_export(idx, overwrite=True)
+
+                warn_dlg = ft.AlertDialog(
+                    modal=True,
+                    title=ft.Text("File Excel Sudah Ada", size=15, weight=ft.FontWeight.BOLD),
+                    content=ft.Text(
+                        f"File '{exp_name}' sudah ada di folder data/excel.\n\n"
+                        "Pilih 'Pakai yang Ada' agar file tidak ganda, atau 'Timpa File' untuk membuat ulang menimpa file lama.",
+                        size=12,
+                    ),
+                    actions=[
+                        self._btn_secondary("Batal", None, lambda _e: self.page.pop_dialog()),
+                        self._btn_secondary("Timpa File", ft.Icons.SAVE_AS, lambda _e: self.page.run_task(_overwrite_existing)),
+                        self._btn_primary("Pakai yang Ada", ft.Icons.CHECK, lambda _e: self.page.run_task(_use_existing)),
+                    ],
+                )
+                self.page.show_dialog(warn_dlg)
+                return
+            await _run_export(idx, overwrite=False)
 
         dlg = ft.AlertDialog(
             modal=True,
