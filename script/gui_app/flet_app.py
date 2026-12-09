@@ -417,7 +417,19 @@ class OrbitFletApp:
             dense=True,
             width=210,
             options=[],
-            on_select=lambda _e: self._render_preview(),
+            on_select=lambda _e: (self._sync_segment_nav(), self._render_preview()),
+        )
+        self.btn_seg_prev = ft.IconButton(
+            icon=ft.Icons.CHEVRON_LEFT,
+            tooltip="Segmen Sebelumnya",
+            visible=False,
+            on_click=lambda _e: self._step_segment(-1),
+        )
+        self.btn_seg_next = ft.IconButton(
+            icon=ft.Icons.CHEVRON_RIGHT,
+            tooltip="Segmen Berikutnya",
+            visible=False,
+            on_click=lambda _e: self._step_segment(1),
         )
         self.preview_img_holder = ft.Container(
             alignment=ft.Alignment(0, 0),
@@ -728,6 +740,40 @@ class OrbitFletApp:
         ]
         self.plot_tab_row = ft.Row(spacing=6, controls=plot_tab_btns)
 
+        self._sync_segment_nav()
+        floating_zoom_bar = ft.Container(
+            right=12,
+            bottom=12,
+            bgcolor=ft.Colors.with_opacity(0.92, self.pal["header"]),
+            border=ft.Border.all(1, self.pal["border"]),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.symmetric(horizontal=4, vertical=2),
+            content=ft.Row(
+                tight=True,
+                spacing=2,
+                controls=[
+                    ft.IconButton(
+                        icon=ft.Icons.ZOOM_OUT,
+                        icon_size=18,
+                        tooltip="Zoom Out",
+                        on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 0.8),
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.CENTER_FOCUS_STRONG,
+                        icon_size=18,
+                        tooltip="Reset Zoom",
+                        on_click=lambda _e: self.page.run_task(self._reset_preview_async),
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.ZOOM_IN,
+                        icon_size=18,
+                        tooltip="Zoom In",
+                        on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 1.25),
+                    ),
+                ],
+            ),
+        )
+
         right_col = self._card(
             "Hasil Visualisasi (Scroll / Klik-Seret untuk Zoom & Pan)",
             ft.Icons.MAP_OUTLINED,
@@ -737,24 +783,12 @@ class OrbitFletApp:
                 controls=[
                     ft.Row(
                         spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
                             self.dd_plot_dir,
+                            self.btn_seg_prev,
                             self.dd_plot_seg,
-                            ft.IconButton(
-                                icon=ft.Icons.ZOOM_OUT,
-                                tooltip="Zoom Out",
-                                on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 0.8),
-                            ),
-                            ft.IconButton(
-                                icon=ft.Icons.ZOOM_IN,
-                                tooltip="Zoom In",
-                                on_click=lambda _e: self.page.run_task(self._zoom_preview_async, 1.25),
-                            ),
-                            ft.IconButton(
-                                icon=ft.Icons.CENTER_FOCUS_STRONG,
-                                tooltip="Reset Zoom",
-                                on_click=lambda _e: self.page.run_task(self._reset_preview_async),
-                            ),
+                            self.btn_seg_next,
                             self._btn_secondary("Buka SVG", ft.Icons.OPEN_IN_NEW, self._on_open_svg),
                             self._btn_secondary("Folder", ft.Icons.FOLDER_OPEN, self._on_open_plot_folder),
                         ],
@@ -766,7 +800,13 @@ class OrbitFletApp:
                         border=ft.Border.all(1, self.pal["border"]),
                         border_radius=ft.BorderRadius.all(8),
                         clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                        content=self.interactive_viewer,
+                        content=ft.Stack(
+                            expand=True,
+                            controls=[
+                                ft.Container(expand=True, content=self.interactive_viewer),
+                                floating_zoom_bar,
+                            ],
+                        ),
                     ),
                 ],
             ),
@@ -2025,10 +2065,35 @@ class OrbitFletApp:
                     segs.append((suffix, f"Segmen {suffix.lstrip('_')}"))
         return segs or [("", "Keseluruhan")]
 
+    def _sync_segment_nav(self) -> None:
+        is_line_plot = self.active_plot_tab == "dust_readings_3d_lines"
+        has_multi = (not is_line_plot) and len(self.plot_segments) > 1
+        self.dd_plot_seg.visible = not is_line_plot
+        self.btn_seg_prev.visible = has_multi
+        self.btn_seg_next.visible = has_multi
+        if has_multi:
+            keys = [s for s, _ in self.plot_segments]
+            cur = self.dd_plot_seg.value if self.dd_plot_seg.value in keys else keys[0]
+            idx = keys.index(cur)
+            self.btn_seg_prev.disabled = idx <= 0
+            self.btn_seg_next.disabled = idx >= len(keys) - 1
+
+    def _step_segment(self, delta: int) -> None:
+        if self.active_plot_tab == "dust_readings_3d_lines" or len(self.plot_segments) <= 1:
+            return
+        keys = [s for s, _ in self.plot_segments]
+        cur = self.dd_plot_seg.value if self.dd_plot_seg.value in keys else keys[0]
+        new_idx = max(0, min(len(keys) - 1, keys.index(cur) + delta))
+        if keys[new_idx] != self.dd_plot_seg.value:
+            self.dd_plot_seg.value = keys[new_idx]
+            self._sync_segment_nav()
+            self._render_preview()
+
     def _load_plot_dir(self, plot_dir_name: str) -> None:
         self.plot_segments = self._discover_segments(plot_dir_name)
         self.dd_plot_seg.options = [ft.dropdown.Option(key=s, text=lbl) for s, lbl in self.plot_segments]
         self.dd_plot_seg.value = self.plot_segments[0][0]
+        self._sync_segment_nav()
         self._render_preview()
 
     def _switch_plot_tab(self, key: str) -> None:
@@ -2039,6 +2104,7 @@ class OrbitFletApp:
             else ft.OutlinedButton(content=title, style=ft.ButtonStyle(shape=BTN_SHAPE), on_click=lambda _e, k=k: self._switch_plot_tab(k))
             for k, title in PLOT_TABS
         ]
+        self._sync_segment_nav()
         self._render_preview()
 
     def _render_preview(self) -> None:
