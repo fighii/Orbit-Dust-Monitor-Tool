@@ -107,6 +107,91 @@ def _safe_float(raw: str | None, fallback: float) -> float:
         return fallback
 
 
+def _build_live_chart_svg(rows: list[tuple[int, str, str, float]], pal: dict[str, str]) -> bytes:
+    """Render a crisp real-time SVG line chart (Dust density ug/m3 vs Time) from serial monitor rows."""
+    w, h = 640.0, 230.0
+    ml, mr, mt, mb = 52.0, 18.0, 16.0, 32.0
+    pw, ph = w - ml - mr, h - mt - mb
+    bg, grid_c, ink, muted = pal["surface"], pal["grid"], pal["ink"], pal["muted"]
+    line_c, err_c = pal["secondary"], pal["err"]
+
+    pts = list(reversed(rows[:60]))  # chronological order
+    max_val = max((r[3] for r in pts), default=0.0)
+    y_max = max(100.0, math.ceil((max_val * 1.15) / 50.0) * 50.0)
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}">',
+        f'<rect width="{w:.0f}" height="{h:.0f}" fill="{bg}" rx="6"/>',
+    ]
+
+    # Horizontal grid + Y labels
+    for i in range(5):
+        frac = i / 4.0
+        yv = y_max * (1.0 - frac)
+        yp = mt + frac * ph
+        parts.append(f'<line x1="{ml:.1f}" y1="{yp:.1f}" x2="{w - mr:.1f}" y2="{yp:.1f}" stroke="{grid_c}" stroke-width="1"/>')
+        parts.append(
+            f'<text x="{ml - 8:.1f}" y="{yp + 3.5:.1f}" text-anchor="end" font-family="sans-serif" font-size="10" fill="{muted}">{yv:.0f}</text>'
+        )
+
+    # Saturation reference line at 450 ug/m3 if visible
+    if y_max >= 450.0:
+        y_sat = mt + (1.0 - 450.0 / y_max) * ph
+        parts.append(
+            f'<line x1="{ml:.1f}" y1="{y_sat:.1f}" x2="{w - mr:.1f}" y2="{y_sat:.1f}" '
+            f'stroke="{err_c}" stroke-width="1" stroke-dasharray="4,3" opacity="0.75"/>'
+        )
+        parts.append(
+            f'<text x="{w - mr - 2:.1f}" y="{y_sat - 4:.1f}" text-anchor="end" font-family="sans-serif" font-size="9" fill="{err_c}">450 (jenuh)</text>'
+        )
+
+    # Axes
+    parts.append(f'<line x1="{ml:.1f}" y1="{mt:.1f}" x2="{ml:.1f}" y2="{mt + ph:.1f}" stroke="{muted}" stroke-width="1"/>')
+    parts.append(f'<line x1="{ml:.1f}" y1="{mt + ph:.1f}" x2="{w - mr:.1f}" y2="{mt + ph:.1f}" stroke="{muted}" stroke-width="1"/>')
+
+    if not pts:
+        parts.append(
+            f'<text x="{ml + pw / 2:.1f}" y="{mt + ph / 2:.1f}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="12" fill="{muted}">Menunggu data serial untuk grafik garis...</text>'
+        )
+    else:
+        n = len(pts)
+        coords: list[tuple[float, float]] = []
+        for idx, (_, _, _, val) in enumerate(pts):
+            xp = ml + (pw * idx / max(1, n - 1)) if n > 1 else (ml + pw / 2.0)
+            yp = mt + (1.0 - max(0.0, min(y_max, val)) / y_max) * ph
+            coords.append((xp, yp))
+
+        if n > 1:
+            poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+            area = f"{coords[0][0]:.1f},{mt + ph:.1f} {poly} {coords[-1][0]:.1f},{mt + ph:.1f}"
+            parts.append(f'<polygon points="{area}" fill="{line_c}" opacity="0.16"/>')
+            parts.append(f'<polyline points="{poly}" fill="none" stroke="{line_c}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>')
+
+        # Latest point dot
+        lx, ly = coords[-1]
+        parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="4" fill="{line_c}" stroke="{bg}" stroke-width="1.5"/>')
+
+        # X-axis timestamps (first, middle, last)
+        def _short_t(row: tuple[int, str, str, float]) -> str:
+            ts = str(row[1] or "")
+            return ts[11:19] if len(ts) >= 19 else (ts[-8:] if ts else f"{row[0]}s")
+
+        tick_indices = sorted({0, n // 2, n - 1})
+        for ti in tick_indices:
+            tx, _ = coords[ti]
+            anchor = "start" if ti == 0 else ("end" if ti == n - 1 else "middle")
+            parts.append(
+                f'<text x="{tx:.1f}" y="{h - 10:.1f}" text-anchor="{anchor}" font-family="sans-serif" font-size="10" fill="{muted}">{_short_t(pts[ti])}</text>'
+            )
+
+    parts.append(
+        f'<text x="{ml + 4:.1f}" y="{mt + 10:.1f}" font-family="sans-serif" font-size="9" fill="{ink}" opacity="0.75">ug/m3 (60 sampel terakhir)</text>'
+    )
+    parts.append("</svg>")
+    return "".join(parts).encode("utf-8")
+
+
 def open_in_os(target: Path) -> None:
     try:
         if os.name == "nt":
@@ -331,6 +416,11 @@ class OrbitFletApp:
             style=ft.ButtonStyle(shape=BTN_SHAPE, padding=ft.Padding.symmetric(horizontal=12, vertical=10)),
             on_click=self._on_toggle_monitor,
         )
+        self.live_chart_img = ft.Image(
+            src=_build_live_chart_svg(self.mon_rows, self.pal),
+            fit=ft.BoxFit.CONTAIN,
+            expand=True,
+        )
 
         # ---- Tab 2: SD Card controls
         self.dd_sd_drive = ft.Dropdown(
@@ -546,25 +636,51 @@ class OrbitFletApp:
             ],
         )
 
-        right_col = self._card(
-            "Monitor Langsung (Serial)",
-            ft.Icons.MONITOR_HEART_OUTLINED,
-            ft.Column(
-                expand=True,
-                spacing=8,
-                controls=[
-                    self.lbl_mon_val,
-                    self.lbl_mon_meta,
-                    self.mon_meter,
+        right_col = ft.Column(
+            expand=True,
+            spacing=10,
+            controls=[
+                self._card(
+                    "Monitor Langsung (Serial)",
+                    ft.Icons.MONITOR_HEART_OUTLINED,
+                    ft.Column(
+                        expand=True,
+                        spacing=8,
+                        controls=[
+                            ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    ft.Column(spacing=2, controls=[self.lbl_mon_val, self.lbl_mon_meta]),
+                                    self._btn_secondary("Bersihkan", ft.Icons.CLEAR_ALL, self._on_clear_monitor),
+                                ],
+                            ),
+                            self.mon_meter,
+                            ft.Container(
+                                expand=True,
+                                border=ft.Border.all(1, self.pal["border"]),
+                                border_radius=ft.BorderRadius.all(8),
+                                content=ft.Column([self.tbl_mon], scroll=ft.ScrollMode.AUTO, expand=True),
+                            ),
+                        ],
+                    ),
+                    expand=True,
+                ),
+                self._card(
+                    "Grafik Langsung (Debu vs Waktu)",
+                    ft.Icons.SHOW_CHART,
                     ft.Container(
                         expand=True,
+                        bgcolor=self.pal["surface"],
                         border=ft.Border.all(1, self.pal["border"]),
                         border_radius=ft.BorderRadius.all(8),
-                        content=ft.Column([self.tbl_mon], scroll=ft.ScrollMode.AUTO, expand=True),
+                        padding=ft.Padding.all(6),
+                        alignment=ft.Alignment(0, 0),
+                        content=self.live_chart_img,
                     ),
-                ],
-            ),
-            expand=True,
+                    expand=True,
+                ),
+            ],
         )
 
         return ft.Row(expand=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, controls=[left_col, right_col])
@@ -1013,6 +1129,7 @@ class OrbitFletApp:
             lbl.color = muted
         self.lbl_mon_val.color = self.pal["ink"]
         self.lbl_venv.color = self.pal["accent"] if not self.btn_setup_venv.visible else self.pal["warn"]
+        self.live_chart_img.src = _build_live_chart_svg(self.mon_rows, self.pal)
         self.page.controls = [self._build_shell()]
         self.page.update()
 
@@ -1306,6 +1423,16 @@ class OrbitFletApp:
         self._notify(f"Unit {unit:02d} berhasil diunggah.")
         await self._refresh_all_async()
 
+    def _on_clear_monitor(self, _e=None) -> None:
+        self.mon_rows.clear()
+        self.tbl_mon.rows = []
+        self.lbl_mon_val.value = "- ug/m3"
+        self.lbl_mon_val.color = self.pal["ink"]
+        self.lbl_mon_meta.value = "Data monitor dibersihkan."
+        self.mon_meter.value = 0
+        self.live_chart_img.src = _build_live_chart_svg(self.mon_rows, self.pal)
+        self.page.update()
+
     def _on_toggle_monitor(self, _e=None) -> None:
         if self.monitoring:
             self.stop_event.set()
@@ -1331,11 +1458,12 @@ class OrbitFletApp:
                 self.lbl_mon_meta.value = f"Waktu: {ts}  |  Detik ke-{sec}" + ("  |  JENUH (>450)" if val >= 450 else "")
                 self.mon_meter.value = min(1.0, max(0.0, val / 500.0))
                 self.mon_rows.insert(0, (sec, ts, uid, val))
-                self.mon_rows = self.mon_rows[:40]
+                self.mon_rows = self.mon_rows[:60]
                 self.tbl_mon.rows = [
                     ft.DataRow(cells=[ft.DataCell(ft.Text(str(x), size=11)) for x in (r[0], r[1], r[2], f"{r[3]:.1f}")])
-                    for r in self.mon_rows
+                    for r in self.mon_rows[:40]
                 ]
+                self.live_chart_img.src = _build_live_chart_svg(self.mon_rows, self.pal)
                 self.page.update()
 
             loop.call_soon_threadsafe(_apply)
