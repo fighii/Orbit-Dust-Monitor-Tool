@@ -1639,13 +1639,14 @@ class OrbitFletApp:
         self._ensure_positions_populated()
         grid_w, grid_h = 560.0, 410.0
         pad = 32.0
-        active_target = {"key": None}
+        p = self.pal
+        active_target: dict[str, str | None] = {"key": None}
+        drag_state: dict[str, str | None] = {"key": None}
         lbl_grid_status = ft.Text(
             "Seret titik U1-U4 / Sumber di grid, atau klik item di kiri lalu klik grid.",
             size=11,
-            color=self.pal["muted"],
+            color=p["muted"],
         )
-        stack_holder = ft.Container(width=grid_w, height=grid_h)
         pal_col = ft.Column(spacing=6, width=180)
 
         # Dedicated dialog TextFields (avoids mounting same Control in both Tab 3 and Dialog)
@@ -1661,255 +1662,162 @@ class OrbitFletApp:
             self.tf_geo["Dust_Source_H_m"].value = dlg_sh.value
 
         def get_area() -> tuple[float, float]:
-            try:
-                ax = float(dlg_ax.value or 10)
-                ay = float(dlg_ay.value or 10)
-                if math.isfinite(ax) and math.isfinite(ay) and ax > 0 and ay > 0:
-                    return ax, ay
-            except ValueError:
-                pass
-            return 10.0, 10.0
+            ax = _safe_float(dlg_ax.value, 10.0)
+            ay = _safe_float(dlg_ay.value, 10.0)
+            return (ax if ax > 0 else 10.0), (ay if ay > 0 else 10.0)
 
-        def clamp_inside() -> None:
-            _sync_from_dialog()
+        def _metrics() -> tuple[float, float, float, float, float]:
             ax, ay = get_area()
-            defaults = {
-                "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
-                "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
-                "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
-                "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
-            }
-            try:
-                sx, sy = float(self.tf_geo["Dust_Source_X_m"].value or 0), float(self.tf_geo["Dust_Source_Y_m"].value or 0)
-                if not (0 <= sx <= ax and 0 <= sy <= ay):
-                    self.tf_geo["Dust_Source_X_m"].value = f"{round(ax * 0.5, 2):g}"
-                    self.tf_geo["Dust_Source_Y_m"].value = f"{round(ay * 0.5, 2):g}"
-            except ValueError:
-                pass
-            for u, (dx, dy) in defaults.items():
-                tx, ty = self.tf_units[u]
-                try:
-                    ux, uy = float(tx.value or 0), float(ty.value or 0)
-                except ValueError:
-                    ux, uy = -1.0, -1.0
-                if not (0 <= ux <= ax and 0 <= uy <= ay):
-                    tx.value = f"{dx:g}"
-                    ty.value = f"{dy:g}"
-            rebuild_grid()
-
-        def snap_val(val: float, ax: float, ay: float) -> float:
-            step = (0.1 if min(ax, ay) <= 3.0 else 0.5) if self.snap_grid else 0.1
-            return round(round(val / step) * step, 2)
-
-        def rebuild_grid() -> None:
-            _sync_from_dialog()
-            ax, ay = get_area()
-            p = self.pal
             usable_w, usable_h = grid_w - 2 * pad, grid_h - 2 * pad
             scale = min(usable_w / ax, usable_h / ay)
             ox = pad + (usable_w - ax * scale) / 2.0
             oy = pad + (usable_h - ay * scale) / 2.0
+            return ax, ay, scale, ox, oy
 
-            def to_px(x: float, y: float) -> tuple[float, float]:
-                return ox + x * scale, oy + (ay - y) * scale
+        def to_px(x: float, y: float) -> tuple[float, float]:
+            _, ay, scale, ox, oy = _metrics()
+            return ox + x * scale, oy + (ay - y) * scale
 
-            def to_world(px: float, py: float) -> tuple[float, float]:
-                wx = max(0.0, min(ax, (px - ox) / max(scale, 1e-6)))
-                wy = max(0.0, min(ay, ay - (py - oy) / max(scale, 1e-6)))
-                return snap_val(wx, ax, ay), snap_val(wy, ax, ay)
+        def snap_val(val: float, ax: float, ay: float) -> float:
+            step = (0.1 if min(ax, ay) <= 3.0 else 0.5) if self.snap_grid else 0.05
+            return round(round(val / step) * step, 2)
 
-            def set_pos(key: str, wx: float, wy: float) -> None:
-                if key == "SOURCE":
-                    self.tf_geo["Dust_Source_X_m"].value = f"{wx:g}"
-                    self.tf_geo["Dust_Source_Y_m"].value = f"{wy:g}"
-                else:
-                    tx, ty = self.tf_units[key]
-                    tx.value = f"{wx:g}"
-                    ty.value = f"{wy:g}"
-                lbl_grid_status.value = f"Posisi {key}: ({wx:g}, {wy:g}) m"
-                rebuild_grid()
+        def to_world(px: float, py: float) -> tuple[float, float]:
+            ax, ay, scale, ox, oy = _metrics()
+            wx = max(0.0, min(ax, (px - ox) / max(scale, 1e-6)))
+            wy = max(0.0, min(ay, ay - (py - oy) / max(scale, 1e-6)))
+            return snap_val(wx, ax, ay), snap_val(wy, ax, ay)
 
-            def on_bg_tap(e: ft.TapEvent) -> None:
-                if active_target["key"] and e.local_position is not None:
-                    wx, wy = to_world(e.local_position.x, e.local_position.y)
-                    k = active_target["key"]
-                    active_target["key"] = None
-                    set_pos(k, wx, wy)
+        # Persistent visual controls inside ONE Stack (never destroyed during drag!)
+        bg_layer = ft.Container(
+            width=grid_w,
+            height=grid_h,
+            bgcolor=p["surface"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=ft.BorderRadius.all(8),
+            ignore_interactions=True,
+        )
+        grid_lines_layer = ft.Stack(width=grid_w, height=grid_h, controls=[])
+        area_box = ft.Container(
+            left=pad,
+            top=pad,
+            width=100,
+            height=100,
+            border=ft.Border.all(1.5, p["ink"]),
+            bgcolor=ft.Colors.with_opacity(0.03, p["primary"]),
+            ignore_interactions=True,
+        )
+        lbl_zero = ft.Container(left=pad, top=pad, content=ft.Text("0", size=10, color=p["muted"]), ignore_interactions=True)
+        lbl_xmax_txt = ft.Text("", size=10, color=p["muted"])
+        lbl_xmax = ft.Container(left=pad, top=pad, content=lbl_xmax_txt, ignore_interactions=True)
+        lbl_ymax_txt = ft.Text("", size=10, color=p["muted"])
+        lbl_ymax = ft.Container(left=pad, top=pad, content=lbl_ymax_txt, ignore_interactions=True)
 
-            controls: list[ft.Control] = [
-                ft.GestureDetector(
-                    on_tap_down=on_bg_tap,
-                    content=ft.Container(
-                        width=grid_w,
-                        height=grid_h,
-                        bgcolor=p["surface"],
-                        border=ft.Border.all(1, p["border"]),
-                        border_radius=ft.BorderRadius.all(8),
-                    ),
-                ),
-            ]
+        src_area_box = ft.Container(
+            visible=False,
+            left=0,
+            top=0,
+            width=10,
+            height=10,
+            bgcolor=ft.Colors.with_opacity(0.22, p["err"]),
+            border=ft.Border.all(2, p["err"]),
+            border_radius=ft.BorderRadius.all(4),
+            ignore_interactions=True,
+        )
+        src_resize_handle = ft.Container(
+            visible=False,
+            left=0,
+            top=0,
+            width=16,
+            height=16,
+            bgcolor=p["err"],
+            border=ft.Border.all(1.5, "#FFFFFF"),
+            border_radius=ft.BorderRadius.all(3),
+            ignore_interactions=True,
+        )
+        src_marker = ft.Container(
+            left=0,
+            top=0,
+            width=28,
+            height=28,
+            bgcolor=p["err"],
+            border=ft.Border.all(2, "#FFFFFF"),
+            border_radius=ft.BorderRadius.all(14),
+            alignment=ft.Alignment(0, 0),
+            content=ft.Icon(ft.Icons.CLOSE, size=14, color="#FFFFFF"),
+            ignore_interactions=True,
+        )
+        unit_markers: dict[str, ft.Container] = {}
+        for u in UNIT_IDS:
+            short = u.replace("Unit 0", "U")
+            col = p["primary"] if self.cb_units[u].value else p["muted"]
+            unit_markers[u] = ft.Container(
+                left=0,
+                top=0,
+                width=30,
+                height=30,
+                bgcolor=col,
+                border=ft.Border.all(2, "#FFFFFF"),
+                border_radius=ft.BorderRadius.all(15),
+                alignment=ft.Alignment(0, 0),
+                content=ft.Text(short, size=10, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                ignore_interactions=True,
+            )
 
-            # Subtle interior grid lines
+        def _rebuild_grid_lines() -> None:
+            ax, ay, scale, ox, oy = _metrics()
+            lines: list[ft.Control] = []
             step = 1.0 if max(ax, ay) <= 15 else (2.0 if max(ax, ay) <= 30 else 5.0)
             gx = step
             while gx < ax:
                 px_x, _ = to_px(gx, 0)
-                controls.append(
-                    ft.Container(left=px_x, top=oy, width=1, height=ay * scale, bgcolor=p["grid"], ignore_interactions=True)
-                )
+                lines.append(ft.Container(left=px_x, top=oy, width=1, height=ay * scale, bgcolor=p["grid"]))
                 gx += step
             gy = step
             while gy < ay:
                 _, px_y = to_px(0, gy)
-                controls.append(
-                    ft.Container(left=ox, top=px_y, width=ax * scale, height=1, bgcolor=p["grid"], ignore_interactions=True)
-                )
+                lines.append(ft.Container(left=ox, top=px_y, width=ax * scale, height=1, bgcolor=p["grid"]))
                 gy += step
+            grid_lines_layer.controls = lines
+            area_box.left, area_box.top, area_box.width, area_box.height = ox, oy, ax * scale, ay * scale
+            lbl_zero.left, lbl_zero.top = ox, oy + ay * scale + 4
+            lbl_xmax_txt.value = f"{ax:g}m"
+            lbl_xmax.left, lbl_xmax.top = ox + ax * scale - 24, oy + ay * scale + 4
+            lbl_ymax_txt.value = f"{ay:g}m"
+            lbl_ymax.left, lbl_ymax.top = max(2, ox - 28), oy - 6
 
-            # Area boundary box & axis labels
-            controls.extend(
-                [
-                    ft.Container(
-                        left=ox,
-                        top=oy,
-                        width=ax * scale,
-                        height=ay * scale,
-                        border=ft.Border.all(1.5, p["ink"]),
-                        bgcolor=ft.Colors.with_opacity(0.03, p["primary"]),
-                        ignore_interactions=True,
-                    ),
-                    ft.Container(left=ox, top=oy + ay * scale + 4, content=ft.Text("0", size=10, color=p["muted"])),
-                    ft.Container(left=ox + ax * scale - 24, top=oy + ay * scale + 4, content=ft.Text(f"{ax:g}m", size=10, color=p["muted"])),
-                    ft.Container(left=max(2, ox - 28), top=oy - 6, content=ft.Text(f"{ay:g}m", size=10, color=p["muted"])),
-                ]
-            )
-
-            # Source marker (Point or Area + resize handle)
-            try:
-                sx = float(self.tf_geo["Dust_Source_X_m"].value or ax * 0.5)
-                sy = float(self.tf_geo["Dust_Source_Y_m"].value or ay * 0.5)
-            except ValueError:
-                sx, sy = ax * 0.5, ay * 0.5
-            try:
-                sw = max(0.0, float(dlg_sw.value or 0))
-                sh = max(0.0, float(dlg_sh.value or 0))
-            except ValueError:
-                sw, sh = 0.0, 0.0
+        def _update_positions(*, refresh_lines: bool = False) -> None:
+            _sync_from_dialog()
+            if refresh_lines:
+                _rebuild_grid_lines()
+            ax, ay, scale, _, _ = _metrics()
+            sx = _safe_float(self.tf_geo["Dust_Source_X_m"].value, ax * 0.5)
+            sy = _safe_float(self.tf_geo["Dust_Source_Y_m"].value, ay * 0.5)
+            sw = max(0.0, _safe_float(dlg_sw.value, 0.0))
+            sh = max(0.0, _safe_float(dlg_sh.value, 0.0))
             spx, spy = to_px(sx, sy)
+            src_marker.left = spx - 14
+            src_marker.top = spy - 14
 
             if self.source_mode == "Area" and sw > 0 and sh > 0:
                 rx0, ry0 = to_px(sx - sw / 2.0, sy + sh / 2.0)
-                rw_px, rh_px = max(8.0, sw * scale), max(8.0, sh * scale)
-                controls.append(
-                    ft.Container(
-                        left=rx0,
-                        top=ry0,
-                        width=rw_px,
-                        height=rh_px,
-                        bgcolor=ft.Colors.with_opacity(0.22, p["err"]),
-                        border=ft.Border.all(2, p["err"]),
-                        border_radius=ft.BorderRadius.all(4),
-                        ignore_interactions=True,
-                    )
-                )
+                rw_px, rh_px = max(10.0, sw * scale), max(10.0, sh * scale)
+                src_area_box.visible = True
+                src_area_box.left, src_area_box.top, src_area_box.width, src_area_box.height = rx0, ry0, rw_px, rh_px
+                src_resize_handle.visible = True
+                src_resize_handle.left = rx0 + rw_px - 8
+                src_resize_handle.top = ry0 + rh_px - 8
+            else:
+                src_area_box.visible = False
+                src_resize_handle.visible = False
 
-                def on_resize_area(e: ft.DragUpdateEvent) -> None:
-                    if e.local_delta is None:
-                        return
-                    cur_w = max(0.1, _safe_float(dlg_sw.value, 1.0))
-                    cur_h = max(0.1, _safe_float(dlg_sh.value, 1.0))
-                    new_w = max(0.2, min(ax, snap_val(cur_w + (2.0 * e.local_delta.x) / max(scale, 1e-6), ax, ay)))
-                    new_h = max(0.2, min(ay, snap_val(cur_h + (2.0 * e.local_delta.y) / max(scale, 1e-6), ax, ay)))
-                    dlg_sw.value = f"{new_w:g}"
-                    dlg_sh.value = f"{new_h:g}"
-                    lbl_grid_status.value = f"Ukuran Area Sumber: {new_w:g} x {new_h:g} m"
-                    rebuild_grid()
-
-                controls.append(
-                    ft.Container(
-                        left=rx0 + rw_px - 7,
-                        top=ry0 + rh_px - 7,
-                        content=ft.GestureDetector(
-                            mouse_cursor=ft.MouseCursor.RESIZE_UP_LEFT_DOWN_RIGHT,
-                            on_pan_update=on_resize_area,
-                            content=ft.Container(
-                                width=14,
-                                height=14,
-                                bgcolor=p["err"],
-                                border=ft.Border.all(1.5, "#FFFFFF"),
-                                border_radius=ft.BorderRadius.all(3),
-                                tooltip="Seret untuk ubah ukuran Area Sumber",
-                            ),
-                        ),
-                    )
-                )
-
-            def on_drag(key: str, e: ft.DragUpdateEvent) -> None:
-                if e.local_delta is None:
-                    return
-                if key == "SOURCE":
-                    cx = _safe_float(self.tf_geo["Dust_Source_X_m"].value, ax * 0.5)
-                    cy = _safe_float(self.tf_geo["Dust_Source_Y_m"].value, ay * 0.5)
-                else:
-                    tx, ty = self.tf_units[key]
-                    cx = _safe_float(tx.value, 0.0)
-                    cy = _safe_float(ty.value, 0.0)
-                cpx, cpy = to_px(cx, cy)
-                wx, wy = to_world(cpx + e.local_delta.x, cpy + e.local_delta.y)
-                set_pos(key, wx, wy)
-
-            controls.append(
-                ft.Container(
-                    left=spx - 14,
-                    top=spy - 14,
-                    content=ft.GestureDetector(
-                        mouse_cursor=ft.MouseCursor.MOVE,
-                        on_pan_update=lambda e: on_drag("SOURCE", e),
-                        content=ft.Container(
-                            width=28,
-                            height=28,
-                            bgcolor=p["err"],
-                            border=ft.Border.all(2, "#FFFFFF"),
-                            border_radius=ft.BorderRadius.all(14),
-                            alignment=ft.Alignment(0, 0),
-                            tooltip=f"Sumber ({sx:g}, {sy:g})",
-                            content=ft.Icon(ft.Icons.CLOSE, size=14, color="#FFFFFF"),
-                        ),
-                    ),
-                )
-            )
-
-            # Unit 01..04 markers
             for u in UNIT_IDS:
                 tx, ty = self.tf_units[u]
                 ux, uy = _safe_float(tx.value, 0.0), _safe_float(ty.value, 0.0)
                 upx, upy = to_px(ux, uy)
-                short = u.replace("Unit 0", "U")
-                col = p["primary"] if self.cb_units[u].value else p["muted"]
-                controls.append(
-                    ft.Container(
-                        left=upx - 15,
-                        top=upy - 15,
-                        content=ft.GestureDetector(
-                            mouse_cursor=ft.MouseCursor.MOVE,
-                            on_pan_update=lambda e, unit=u: on_drag(unit, e),
-                            content=ft.Container(
-                                width=30,
-                                height=30,
-                                bgcolor=col,
-                                border=ft.Border.all(2, "#FFFFFF"),
-                                border_radius=ft.BorderRadius.all(15),
-                                alignment=ft.Alignment(0, 0),
-                                tooltip=f"{u} ({ux:g}, {uy:g}) m",
-                                content=ft.Text(short, size=10, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                            ),
-                        ),
-                    )
-                )
+                unit_markers[u].left = upx - 15
+                unit_markers[u].top = upy - 15
 
-            stack_holder.content = ft.Stack(width=grid_w, height=grid_h, controls=controls)
-
-            # Left palette buttons
             pal_items = []
             for key, title in (
                 ("SOURCE", f"Sumber ({sx:g}, {sy:g})"),
@@ -1929,11 +1837,119 @@ class OrbitFletApp:
             ]
             self.page.update()
 
+        def set_pos(key: str, wx: float, wy: float) -> None:
+            if key == "SOURCE":
+                self.tf_geo["Dust_Source_X_m"].value = f"{wx:g}"
+                self.tf_geo["Dust_Source_Y_m"].value = f"{wy:g}"
+            else:
+                tx, ty = self.tf_units[key]
+                tx.value = f"{wx:g}"
+                ty.value = f"{wy:g}"
+            lbl_grid_status.value = f"Posisi {key}: ({wx:g}, {wy:g}) m"
+            _update_positions()
+
+        def hit_test(px: float, py: float) -> str | None:
+            if src_resize_handle.visible:
+                hx = float(src_resize_handle.left or 0) + 8
+                hy = float(src_resize_handle.top or 0) + 8
+                if math.hypot(px - hx, py - hy) <= 20:
+                    return "RESIZE_AREA"
+            for u in reversed(UNIT_IDS):
+                ux = float(unit_markers[u].left or 0) + 15
+                uy = float(unit_markers[u].top or 0) + 15
+                if math.hypot(px - ux, py - uy) <= 22:
+                    return u
+            sx_px = float(src_marker.left or 0) + 14
+            sy_px = float(src_marker.top or 0) + 14
+            if math.hypot(px - sx_px, py - sy_px) <= 22:
+                return "SOURCE"
+            return active_target["key"]
+
+        def on_tap_down(e: ft.TapEvent) -> None:
+            if active_target["key"] and e.local_position is not None:
+                wx, wy = to_world(e.local_position.x, e.local_position.y)
+                k = active_target["key"]
+                active_target["key"] = None
+                set_pos(k, wx, wy)
+
+        def on_pan_start(e: ft.DragStartEvent) -> None:
+            if e.local_position is None:
+                return
+            drag_state["key"] = hit_test(e.local_position.x, e.local_position.y)
+
+        def on_pan_update(e: ft.DragUpdateEvent) -> None:
+            key = drag_state["key"]
+            if not key or e.local_position is None:
+                return
+            ax, ay = get_area()
+            wx, wy = to_world(e.local_position.x, e.local_position.y)
+            if key == "RESIZE_AREA":
+                sx = _safe_float(self.tf_geo["Dust_Source_X_m"].value, ax * 0.5)
+                sy = _safe_float(self.tf_geo["Dust_Source_Y_m"].value, ay * 0.5)
+                new_w = max(0.2, min(ax, snap_val(abs(wx - sx) * 2.0, ax, ay)))
+                new_h = max(0.2, min(ay, snap_val(abs(wy - sy) * 2.0, ax, ay)))
+                dlg_sw.value = f"{new_w:g}"
+                dlg_sh.value = f"{new_h:g}"
+                lbl_grid_status.value = f"Ukuran Area Sumber: {new_w:g} x {new_h:g} m"
+                _update_positions()
+            else:
+                set_pos(key, wx, wy)
+
+        def on_pan_end(_e: ft.DragEndEvent) -> None:
+            drag_state["key"] = None
+
+        grid_canvas = ft.GestureDetector(
+            mouse_cursor=ft.MouseCursor.MOVE,
+            drag_interval=16,
+            on_tap_down=on_tap_down,
+            on_pan_start=on_pan_start,
+            on_pan_update=on_pan_update,
+            on_pan_end=on_pan_end,
+            content=ft.Stack(
+                width=grid_w,
+                height=grid_h,
+                controls=[
+                    bg_layer,
+                    grid_lines_layer,
+                    area_box,
+                    lbl_zero,
+                    lbl_xmax,
+                    lbl_ymax,
+                    src_area_box,
+                    src_resize_handle,
+                    src_marker,
+                    *unit_markers.values(),
+                ],
+            ),
+        )
+
+        def clamp_inside() -> None:
+            ax, ay = get_area()
+            defaults = {
+                "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
+                "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
+                "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
+                "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
+            }
+            sx = _safe_float(self.tf_geo["Dust_Source_X_m"].value, -1.0)
+            sy = _safe_float(self.tf_geo["Dust_Source_Y_m"].value, -1.0)
+            if not (0 <= sx <= ax and 0 <= sy <= ay):
+                self.tf_geo["Dust_Source_X_m"].value = f"{round(ax * 0.5, 2):g}"
+                self.tf_geo["Dust_Source_Y_m"].value = f"{round(ay * 0.5, 2):g}"
+            for u, (dx, dy) in defaults.items():
+                tx, ty = self.tf_units[u]
+                ux = _safe_float(tx.value, -1.0)
+                uy = _safe_float(ty.value, -1.0)
+                if not (0 <= ux <= ax and 0 <= uy <= ay):
+                    tx.value = f"{dx:g}"
+                    ty.value = f"{dy:g}"
+            _update_positions(refresh_lines=True)
+
         def toggle_pal(key: str) -> None:
             active_target["key"] = None if active_target["key"] == key else key
             if active_target["key"]:
-                lbl_grid_status.value = f"Klik lokasi di grid untuk menempatkan {key}."
-            rebuild_grid()
+                lbl_grid_status.value = f"Klik atau seret di grid untuk menempatkan {key}."
+            _update_positions()
 
         dd_src_mode = ft.Dropdown(
             label="Bentuk Sumber",
@@ -1949,7 +1965,7 @@ class OrbitFletApp:
             controls=[
                 dlg_sw,
                 dlg_sh,
-                self._btn_secondary("Terapkan Ukuran", None, lambda _e: rebuild_grid()),
+                self._btn_secondary("Terapkan Ukuran", None, lambda _e: _update_positions()),
             ],
         )
         cb_snap = ft.Checkbox(
@@ -1970,7 +1986,7 @@ class OrbitFletApp:
                 dlg_sw.value = "0"
                 dlg_sh.value = "0"
                 size_row.visible = False
-            rebuild_grid()
+            _update_positions()
 
         def _reset_defaults(_e=None) -> None:
             ax, ay = get_area()
@@ -1984,7 +2000,7 @@ class OrbitFletApp:
             }.items():
                 self.tf_units[u][0].value = f"{dx:g}"
                 self.tf_units[u][1].value = f"{dy:g}"
-            rebuild_grid()
+            _update_positions(refresh_lines=True)
 
         clamp_inside()
 
@@ -2008,7 +2024,7 @@ class OrbitFletApp:
                             ],
                         ),
                         ft.Row(spacing=8, controls=[dd_src_mode, size_row]),
-                        ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.START, controls=[pal_col, stack_holder]),
+                        ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.START, controls=[pal_col, grid_canvas]),
                         lbl_grid_status,
                     ],
                 ),
