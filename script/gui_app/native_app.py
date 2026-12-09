@@ -174,6 +174,8 @@ class OrbitDustNativeApp(tk.Tk):
         self._denah_win: tk.Toplevel | None = None
         self.denah_canvas: tk.Canvas | None = None
         self._lbl_denah_coords: ttk.Label | None = None
+        self._active_place_target: str | None = None
+        self._palette_buttons: dict[str, ttk.Button] = {}
 
         self._setup_fonts()
         self._build_layout()
@@ -895,6 +897,8 @@ class OrbitDustNativeApp(tk.Tk):
 
         def _close_win(_event=None) -> None:
             self._drag_target = None
+            self._active_place_target = None
+            self._palette_buttons.clear()
             self.denah_canvas = None
             self._lbl_denah_coords = None
             self._denah_win = None
@@ -912,11 +916,18 @@ class OrbitDustNativeApp(tk.Tk):
         top1 = ttk.Frame(wrap)
         top1.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(top1, text="Area X (m):").pack(side="left")
-        ttk.Entry(top1, textvariable=self.geo_vars["Area_X_m"], width=6).pack(side="left", padx=(4, 10))
+        ent_ax = ttk.Entry(top1, textvariable=self.geo_vars["Area_X_m"], width=6)
+        ent_ax.pack(side="left", padx=(4, 10))
         ttk.Label(top1, text="Area Y (m):").pack(side="left")
-        ttk.Entry(top1, textvariable=self.geo_vars["Area_Y_m"], width=6).pack(side="left", padx=(4, 12))
-        ttk.Checkbutton(top1, text="Snap 0.5 m", variable=self.var_snap_grid).pack(side="left", padx=(0, 10))
-        ttk.Button(top1, text="Tata Default", command=self._on_default_positions).pack(side="left")
+        ent_ay = ttk.Entry(top1, textvariable=self.geo_vars["Area_Y_m"], width=6)
+        ent_ay.pack(side="left", padx=(4, 12))
+        ent_ax.bind("<FocusOut>", lambda _e: self._clamp_all_inside_area())
+        ent_ay.bind("<FocusOut>", lambda _e: self._clamp_all_inside_area())
+        ent_ax.bind("<Return>", lambda _e: self._clamp_all_inside_area())
+        ent_ay.bind("<Return>", lambda _e: self._clamp_all_inside_area())
+        ttk.Checkbutton(top1, text="Snap grid", variable=self.var_snap_grid).pack(side="left", padx=(0, 8))
+        ttk.Button(top1, text="Tata Default", command=self._on_default_positions).pack(side="left", padx=(0, 6))
+        ttk.Button(top1, text="Masukkan Semua ke Area", command=self._clamp_all_inside_area).pack(side="left")
 
         # Toolbar row 2: Source shape (Point vs Area) + dimensions
         top2 = ttk.Frame(wrap)
@@ -944,9 +955,9 @@ class OrbitDustNativeApp(tk.Tk):
                 except ValueError:
                     w_val, h_val = 0.0, 0.0
                 if w_val <= 0:
-                    self.geo_vars["Dust_Source_W_m"].set("2")
+                    self.geo_vars["Dust_Source_W_m"].set("1")
                 if h_val <= 0:
-                    self.geo_vars["Dust_Source_H_m"].set("2")
+                    self.geo_vars["Dust_Source_H_m"].set("1")
                 src_size_frame.pack(side="left")
             else:
                 self.geo_vars["Dust_Source_W_m"].set("0")
@@ -957,15 +968,47 @@ class OrbitDustNativeApp(tk.Tk):
         cmb_src_mode.bind("<<ComboboxSelected>>", _sync_source_mode)
         _sync_source_mode()
 
+        # Body: Left Unit/Source palette + Right spacious grid canvas
+        body = ttk.Frame(wrap)
+        body.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        pal_box = ttk.LabelFrame(body, text="Pilih & Tempatkan", style="Section.TLabelframe", padding=6)
+        pal_box.grid(row=0, column=0, sticky="ns", padx=(0, 8))
+        ttk.Label(
+            pal_box,
+            text="Klik item lalu klik di grid\nuntuk menempatkan langsung,\natau seret titik di grid.",
+            style="Muted.TLabel",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+
+        self._palette_buttons.clear()
+        for key, label in (
+            ("SOURCE", "Sumber Debu"),
+            ("Unit 01", "Unit 01"),
+            ("Unit 02", "Unit 02"),
+            ("Unit 03", "Unit 03"),
+            ("Unit 04", "Unit 04"),
+        ):
+            btn = ttk.Button(
+                pal_box,
+                text=label,
+                width=18,
+                command=lambda k=key: self._select_palette_target(k),
+            )
+            btn.pack(fill="x", pady=2)
+            self._palette_buttons[key] = btn
+
         # Large resizable grid canvas
         canvas = tk.Canvas(
-            wrap,
+            body,
             bg=self._pal["surface"],
             highlightbackground=self._pal["border"],
             highlightthickness=1,
             cursor="crosshair",
         )
-        canvas.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
+        canvas.grid(row=0, column=1, sticky="nsew")
         canvas.bind("<Configure>", lambda _e: self.draw_denah())
         canvas.bind("<ButtonPress-1>", self._on_denah_press)
         canvas.bind("<B1-Motion>", self._on_denah_drag)
@@ -978,13 +1021,14 @@ class OrbitDustNativeApp(tk.Tk):
         bot.columnconfigure(0, weight=1)
         self._lbl_denah_coords = ttk.Label(
             bot,
-            text="Seret titik U1-U4 atau Sumber langsung di grid. Koordinat tersinkron otomatis.",
+            text="Seret titik U1-U4 / Sumber di grid, atau pilih dari panel kiri lalu klik lokasi di grid.",
             style="Muted.TLabel",
         )
         self._lbl_denah_coords.grid(row=0, column=0, sticky="w")
         ttk.Button(bot, text="Simpan ke Excel", command=self._on_save_geometry).grid(row=0, column=1, padx=(8, 6))
         ttk.Button(bot, text="Selesai", style="Primary.TButton", command=_close_win).grid(row=0, column=2)
 
+        self._clamp_all_inside_area()
         win.after(20, self.draw_denah)
 
     def _open_log_dialog(self) -> None:
@@ -1667,19 +1711,119 @@ class OrbitDustNativeApp(tk.Tk):
         self.lbl_step2_info.configure(text="Posisi default diterapkan. Seret titik di grid untuk menyesuaikan.", style="Ok.TLabel")
         self.draw_denah()
 
+    def _select_palette_target(self, target: str) -> None:
+        self._active_place_target = None if self._active_place_target == target else target
+        self._update_palette_labels()
+        if self._active_place_target and self._lbl_denah_coords is not None and self._lbl_denah_coords.winfo_exists():
+            lbl = "Sumber Debu" if target == "SOURCE" else target
+            self._lbl_denah_coords.configure(text=f"Klik di grid untuk menempatkan {lbl} (atau seret langsung).")
+
+    def _update_palette_labels(self) -> None:
+        if not self._palette_buttons:
+            return
+        for key, btn in self._palette_buttons.items():
+            if not btn.winfo_exists():
+                continue
+            if key == "SOURCE":
+                sx = self.geo_vars["Dust_Source_X_m"].get().strip() or "-"
+                sy = self.geo_vars["Dust_Source_Y_m"].get().strip() or "-"
+                base = f"Sumber ({sx}, {sy})"
+            else:
+                vx, vy = self.unit_vars[key]
+                ux = vx.get().strip() or "-"
+                uy = vy.get().strip() or "-"
+                base = f"{key} ({ux}, {uy})"
+            active = self._active_place_target == key
+            btn.configure(
+                text=f"> {base}" if active else base,
+                style="Primary.TButton" if active else "TButton",
+            )
+
+    def _clamp_all_inside_area(self) -> None:
+        """Keep Source and all 4 units inside [0, Area_X] x [0, Area_Y] when Area shrinks."""
+        try:
+            ax = float(self.geo_vars["Area_X_m"].get())
+            ay = float(self.geo_vars["Area_Y_m"].get())
+            if not (math.isfinite(ax) and math.isfinite(ay)) or ax <= 0 or ay <= 0:
+                return
+        except ValueError:
+            return
+
+        defaults = {
+            "Unit 01": (round(ax * 0.2, 2), round(ay * 0.2, 2)),
+            "Unit 02": (round(ax * 0.8, 2), round(ay * 0.2, 2)),
+            "Unit 03": (round(ax * 0.2, 2), round(ay * 0.8, 2)),
+            "Unit 04": (round(ax * 0.8, 2), round(ay * 0.8, 2)),
+        }
+        changed = False
+        self._suspend_denah_trace = True
+        try:
+            try:
+                sx = float(self.geo_vars["Dust_Source_X_m"].get())
+                sy = float(self.geo_vars["Dust_Source_Y_m"].get())
+                if not (0.0 <= sx <= ax and 0.0 <= sy <= ay):
+                    self.geo_vars["Dust_Source_X_m"].set(f"{round(ax * 0.5, 2):g}")
+                    self.geo_vars["Dust_Source_Y_m"].set(f"{round(ay * 0.5, 2):g}")
+                    changed = True
+            except ValueError:
+                pass
+
+            if self.var_source_mode.get() == "Area":
+                try:
+                    sw = float(self.geo_vars["Dust_Source_W_m"].get() or 0)
+                    sh = float(self.geo_vars["Dust_Source_H_m"].get() or 0)
+                    if sw > ax:
+                        self.geo_vars["Dust_Source_W_m"].set(f"{round(ax * 0.5, 2):g}")
+                        changed = True
+                    if sh > ay:
+                        self.geo_vars["Dust_Source_H_m"].set(f"{round(ay * 0.5, 2):g}")
+                        changed = True
+                except ValueError:
+                    pass
+
+            for uid, (dx, dy) in defaults.items():
+                vx, vy = self.unit_vars[uid]
+                try:
+                    ux = float(vx.get())
+                    uy = float(vy.get())
+                except ValueError:
+                    continue
+                if not (0.0 <= ux <= ax and 0.0 <= uy <= ay):
+                    vx.set(f"{dx:g}")
+                    vy.set(f"{dy:g}")
+                    changed = True
+        finally:
+            self._suspend_denah_trace = False
+
+        if changed:
+            msg = f"Unit yang di luar area ({ax:g}x{ay:g} m) dipindahkan otomatis ke dalam area."
+            self.lbl_step2_info.configure(text=msg, style="Muted.TLabel")
+            if self._lbl_denah_coords is not None and self._lbl_denah_coords.winfo_exists():
+                self._lbl_denah_coords.configure(text=msg)
+        self.draw_denah()
+
     def _px_to_world(self, px: float, py: float) -> tuple[float, float]:
         ax, ay, scale, ox, oy = self._denah_transform
         wx = (px - ox) / max(scale, 1e-6)
         wy = ay - (py - oy) / max(scale, 1e-6)
         wx = max(0.0, min(ax, wx))
         wy = max(0.0, min(ay, wy))
-        step = 0.5 if self.var_snap_grid.get() else 0.1
+        if self.var_snap_grid.get():
+            step = 0.1 if min(ax, ay) <= 3.0 else 0.5
+        else:
+            step = 0.05 if min(ax, ay) <= 3.0 else 0.1
         wx = round(round(wx / step) * step, 2)
         wy = round(round(wy / step) * step, 2)
         return wx, wy
 
     def _on_denah_press(self, event: tk.Event) -> None:
         if self._busy:
+            return
+        if self._active_place_target:
+            self._drag_target = self._active_place_target
+            self._on_denah_drag(event)
+            self._active_place_target = None
+            self._update_palette_labels()
             return
         ax, ay, scale, ox, oy = self._denah_transform
 
@@ -1790,10 +1934,10 @@ class OrbitDustNativeApp(tk.Tk):
         x1, y1 = to_px(ax, 0)
         c.create_rectangle(x0, y0, x1, y1, outline=p["ink"], width=1.5, fill=p["surface"])
 
-        # Pick clean grid step (0.5, 1, 2, 5, 10 m)
+        # Pick clean grid step (0.2, 0.5, 1, 2, 5, 10 m)
         max_dim = max(ax, ay)
         step = 1.0
-        for cand in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0):
+        for cand in (0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0):
             if max_dim / cand <= 12:
                 step = cand
                 break
@@ -1815,6 +1959,8 @@ class OrbitDustNativeApp(tk.Tk):
         c.create_text(x0, y1 + 9, text="0", fill=p["muted"], font=self._fonts["small"])
         c.create_text(x1, y1 + 9, text=f"{ax:g}m", fill=p["muted"], font=self._fonts["small"])
         c.create_text(x0 - 5, y0, text=f"{ay:g}m", anchor="e", fill=p["muted"], font=self._fonts["small"])
+
+        self._update_palette_labels()
 
         try:
             sx = float(self.geo_vars["Dust_Source_X_m"].get())
